@@ -1,7 +1,7 @@
 """Read BOOTH Daily's public HTML as data. Never execute remote scripts or ship their pages."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
 import re
 import time
@@ -12,6 +12,8 @@ from .paths import atomic_write_json, get_desktop_data_root, read_json_safe
 SOURCE = "https://github.com/Loliice/booth-daily"
 BASE = "https://raw.githubusercontent.com/Loliice/booth-daily/main/"
 SITE = "https://loliice.github.io/booth-daily/"
+CLOUD_HOME = "https://avatar-workbench-daily.balmy-moose-1031.chatgpt.site/"
+CLOUD = CLOUD_HOME + "feed/"
 CDN = "https://booth.pximg.net/"
 GROUPS = {"free": "免费商品", "hot": "热门收藏", "partial": "部分免费"}
 DATE = r"20\d{2}-\d\d-\d\d"
@@ -23,7 +25,7 @@ class _Direct(HTTPRedirectHandler):
 
 
 def fetch(url: str, cap=5_000_000) -> bytes:
-    if not (url.startswith((BASE, SITE, CDN))):
+    if not (url.startswith((CLOUD, BASE, SITE, CDN))):
         raise ValueError("不受支持的日报来源")
     with build_opener(_Direct).open(Request(url, headers={
             "User-Agent": "AvatarWorkbench/1.0 (BOOTH Daily reader)"}), timeout=12) as stream:
@@ -140,6 +142,37 @@ def parse_daily(data: bytes) -> dict:
     return dict(day=reader.day, items=reader.items, schema=2)
 
 
+def expected_day():
+    # Publication switches at 10:00 Asia/Shanghai, including on PCs in other time zones.
+    return (datetime.now(timezone.utc) - timedelta(hours=2)).date().isoformat()
+
+
+def _read_issue(day, old):
+    filename = (day or "index") + ".html"
+    wanted = day or expected_day()
+    today = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+    best, failure = None, None
+    for origin in (CLOUD, SITE, BASE):
+        try:
+            report = parse_daily(fetch(origin + filename))
+            if (day and report["day"] != day) or report["day"] > today:
+                raise ValueError("日报日期与选择不符")
+            date.fromisoformat(report["day"])
+            report["provider"] = "workbench" if origin == CLOUD else "loliice"
+            if report["day"] >= wanted:
+                best = report
+                break
+            if not best or report["day"] > best["day"]:
+                best = report
+        except (OSError, ValueError) as e:
+            failure = e
+    if not best:
+        raise failure or ValueError("没有可用的日报")
+    if not day and best["day"] < old.get("day", "") <= today:
+        raise ValueError("可用来源早于本机已保存的日报，保留原有期次")
+    return best
+
+
 def load_daily(day="", refresh=False):
     if day and date.fromisoformat(day).isoformat() != day:
         raise ValueError("日期格式错误")
@@ -147,16 +180,11 @@ def load_daily(day="", refresh=False):
     path = root / ((day or "latest") + ".json")
     old = read_json_safe(path, {})
     now = time.time()
-    if not refresh and old.get("schema") == 2 and (day or now - old["fetched"] < 1200):
+    if not refresh and old.get("schema") == 2 and (day or (
+            old.get("provider") and old["day"] >= expected_day() and now - old["fetched"] < 1200)):
         return dict(old, cached=True)
     try:
-        file = (day or "index") + ".html"
-        try:
-            report = parse_daily(fetch(SITE + file))
-        except (OSError, ValueError):
-            report = parse_daily(fetch(BASE + file))
-        if day and report["day"] != day:
-            raise ValueError("日报日期与选择不符")
+        report = _read_issue(day, old)
     except (OSError, ValueError) as e:
         if old:
             return dict(old, cached=True, offline=str(e))
@@ -171,15 +199,18 @@ def load_daily(day="", refresh=False):
 def load_archive():
     root = get_desktop_data_root() / "booth-daily"
     path = root / "dates.json"
-    try:
-        data = fetch(BASE + "archive.html").decode("utf-8-sig")
-        days = sorted(set(re.findall(r'href="(' + DATE + r')\.html"', data)), reverse=True)
-        if days:
-            atomic_write_json(path, days)
-            return days
-    except (OSError, ValueError):
-        pass
-    return read_json_safe(path, [])
+    days = set()
+    for origin in (CLOUD, BASE):
+        try:
+            data = fetch(origin + "archive.html").decode("utf-8-sig")
+            days.update(re.findall(r'href="(' + DATE + r')\.html"', data))
+        except (OSError, ValueError):
+            continue
+    if not days:
+        return read_json_safe(path, [])
+    result = sorted(days, reverse=True)
+    atomic_write_json(path, result)
+    return result
 
 
 def thumbnail(url: str) -> bytes:

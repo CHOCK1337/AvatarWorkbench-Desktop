@@ -1,5 +1,6 @@
 """Native BOOTH Daily gallery. Only the visible products request preview images."""
 from collections import OrderedDict
+from time import monotonic
 from PySide6.QtCore import Qt, QTimer, QSize, QPoint, QRect, QEasingCurve, QVariantAnimation
 from PySide6.QtGui import QPixmap, QPainter, QPainterPath, QColor, QIcon
 from PySide6.QtWidgets import (
@@ -153,7 +154,9 @@ class ProductCard(PaperCard):
         body.setSpacing(0)
         self.title = item["zh"] if view.translate.isChecked() and item["zh"] else item["name"]
         group = item["group"]
-        badge = {"free": "FREE", "hot": item.get("rank", ""), "partial": "部分免费"}[group]
+        cloud = view.report.get("provider") == "workbench"
+        badge = {"free": "¥0" if cloud else "FREE", "hot": item.get("rank", ""),
+                 "partial": "待核对" if cloud else "部分免费"}[group]
         self.photo = Photo(self.title, badge)
         self.photo.setToolTip(item["name"] + "\n" + item["shop"] + "  ·  在 BOOTH 打开")
         self.photo.clicked.connect(lambda: view.state.open_external_url(item["url"]))
@@ -214,7 +217,9 @@ class ProductCard(PaperCard):
         variant = item.get("variant", "")
         price = item.get("cny") or item["price"] or ("免费" if group == "free" else "查看价格")
         details = item["price"].split(" · ")[0]
-        if "部分免费" in variant or group == "partial":
+        if cloud and group == "partial":
+            details = "请核对免费范围"
+        elif "部分免费" in variant or group == "partial":
             details += " · 有免费变体"
         elif variant:
             details += " · " + ("含赞助款" if "赞助" in variant else variant)
@@ -368,9 +373,11 @@ class DailyView(QWidget):
         self.area.verticalScrollBar().valueChanged.connect(self.schedule)
         outer.addWidget(self.area, 1)
         footer = QHBoxLayout()
-        self.credit = action("开源致谢  ·  Loliice / booth-daily  ↗", "查看项目源仓库",
+        self.credit = action("致谢  ·  Loliice / booth-daily  ↗", "查看项目源仓库",
                              lambda: state.open_external_url(daily.SOURCE))
-        self.original = action("查看原站  ↗", "打开 BOOTH 日报首页", lambda: state.open_external_url(daily.SITE))
+        self.original = action("备用站  ↗", "打开 Loliice 的原站", lambda: state.open_external_url(daily.SITE))
+        self.cloud_site = action("衣装日报  ↗", "打开工作台云端日报", lambda: state.open_external_url(daily.CLOUD_HOME))
+        footer.addWidget(self.cloud_site)
         footer.addWidget(self.credit)
         footer.addWidget(self.original)
         footer.addStretch()
@@ -384,6 +391,11 @@ class DailyView(QWidget):
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.load_visible)
+        self.next_check = 0
+        self.day_timer = QTimer(self)
+        self.day_timer.setInterval(60_000)
+        self.day_timer.timeout.connect(self.check_day)
+        self.day_timer.start()
         state.staging_changed.connect(self.sync_buttons)
         self.select("free")
 
@@ -391,7 +403,14 @@ class DailyView(QWidget):
         if not self.loaded:
             self.loaded = True
             self.reload()
+        else:
+            self.check_day()
         self.schedule()
+
+    def check_day(self):
+        if (self.isVisible() and not self.dates.currentData() and self.refresh.isEnabled()
+                and self.report.get("day", "") < daily.expected_day() and monotonic() >= self.next_check):
+            self.reload(True)
 
     def archive(self, dates):
         current = self.dates.currentData()
@@ -420,6 +439,7 @@ class DailyView(QWidget):
         self.reload()
 
     def reload(self, refresh=False):
+        self.next_check = 0
         self.request += 1
         req = self.request
         self.status.setText("正在更新…")
@@ -435,13 +455,18 @@ class DailyView(QWidget):
             if req != self.request:
                 return
             self.report = report
-            prefix = "离线 · " if report.get("offline") else ""
+            if report["day"] < daily.expected_day():
+                self.next_check = monotonic() + 900
+            cloud = report.get("provider") == "workbench"
+            prefix = "离线 · " if report.get("offline") else ("云端 · " if cloud else "Loliice · ")
             self.status.setText(prefix + report["day"])
-            self.status.setToolTip(report.get("offline") or "高峰期发布可能延迟，以当期日期为准")
+            self.status.setToolTip(report.get("offline") or ("工作台独立采集 BOOTH 公开列表" if cloud else "备用来源 Loliice / booth-daily"))
+            self.translate.setVisible(not cloud)
             self.select(self.current)
 
         def fail(err):
             if req == self.request:
+                self.next_check = monotonic() + 900
                 self.status.setText("加载失败")
                 self.status.setToolTip(str(err))
                 self.loaded = False
@@ -471,7 +496,9 @@ class DailyView(QWidget):
         for key, button in self.tabs.items():
             button.setChecked(self.current == key)
             count = sum(i["group"] == key for i in rows)
-            button.setText(f"{daily.GROUPS[key]}   {count}")
+            caption = ({"free": "零元上新", "hot": "人气商品", "partial": "部分免费线索"}
+                       if self.report.get("provider") == "workbench" else daily.GROUPS)
+            button.setText(f"{caption[key]}   {count}")
         rows = [i for i in rows if i["group"] == self.current]
         pages = max(1, (len(rows)+self.PAGE_SIZE-1)//self.PAGE_SIZE)
         self.page = max(0, min(self.page, pages-1))
@@ -490,11 +517,15 @@ class DailyView(QWidget):
             layout.addWidget(note, 1)
         else:
             section = QHBoxLayout()
-            heading, hint = {
+            heading, hint = ({
+                "free": ("标价零元的新品", "按 BOOTH 新品顺序 · 领取范围请看商品页"),
+                "hot": ("人气商品", "按 BOOTH 人气顺序 · 含往期作品"),
+                "partial": ("部分免费线索", "标题提及免费 · 可能仅限配件或样品，请核对商品页"),
+            } if self.report.get("provider") == "workbench" else {
                 "free": ("近两天的免费新品", "按累计收藏排序"),
                 "hot": ("近两天的热门商品", "按累计收藏排名  ·  非官方日榜"),
                 "partial": ("含免费变体的商品", "请在商品页核对免费内容"),
-            }[self.current]
+            })[self.current]
             section.addWidget(text_label(heading, "color:#302126;font-size:17px;font-weight:700;"))
             section.addStretch()
             section.addWidget(text_label(hint, "color:#77514d;font-size:12px;"))

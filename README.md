@@ -1,14 +1,22 @@
-# VRChat Avatar Acceptance Workflow
+# Avatar Workbench Desktop · VRChat 改模工作台
 
-Avatar Workbench 是面向 VRChat 改模的 Unity 编辑器工具。可以给角色装衣服和插件、检查菜单与穿模，也可以为不同本体维护同一件衣装的修正。
+在 Windows 桌面上看衣装、管理 Unity 工程、圈出想改的部位，按工程选择 Codex、DSH 或 Antigravity。实际试穿和修改在 Unity 中完成。
 
-## 下载工作台 · Windows x64
+**[下载 Windows x64 安装包 v2026.12.20.4](https://github.com/CHOCK1337/AvatarWorkbench-Desktop/releases/download/desktop-v2026.12.20.4/AvatarWorkbench_Setup_20261220.4_Win64.exe)**　[发布说明和 SHA-256](https://github.com/CHOCK1337/AvatarWorkbench-Desktop/releases/tag/desktop-v2026.12.20.4)　[浏览衣装日报](https://avatar-workbench-daily.balmy-moose-1031.chatgpt.site/)　[安装与构建](installer/README.md)
 
-**[下载 Windows 桌面安装包 v2026.12.20.1](https://github.com/CHOCK1337/vrchat-avatar-acceptance-workflow/releases/download/desktop-v2026.12.20.1/AvatarWorkbench_Setup_20261220.1_Win64.exe)**　[发布说明和 SHA-256](https://github.com/CHOCK1337/vrchat-avatar-acceptance-workflow/releases/tag/desktop-v2026.12.20.1)　[桌面版使用与构建](installer/README.md)
+**从原仓库迁移**　旧桌面版仍检查原仓库。保存工作并关闭工作台、Unity 和相关客户端，手动下载一次新版，安装到原目录。此后点「检查更新」即可从本仓库升级。[独立插件和旧版下载](https://github.com/CHOCK1337/vrchat-avatar-acceptance-workflow/releases)继续保留。
 
-使用同一个窗口管理 Codex、DSH 和 Antigravity。安装后选择工程和客户端，先预览接入，再关闭目标 Unity 工程并确认安装。重开 Unity 等待编译，在桌面端标出截图里的问题，点击“保存并复制需求”，粘贴到相应客户端继续。需要自己准备客户端、模型和 Unity 工程。Antigravity 仍为预览版。
+## 桌面版能做什么
 
-BOOTH 日报提供免费、热门、部分免费和历史浏览。开源项目致谢 [Loliice / booth-daily](https://github.com/Loliice/booth-daily)。日报按需读取，选用商品只添加参考链接。安装包未签名，包含受非商业许可约束的 UnityMCP-VRC，详见[第三方说明](THIRD_PARTY_NOTICES.md)。
+- **先看衣装。** 无需打开 Unity 就能按日期浏览 BOOTH 公开商品，切换商品图，点「选用」把链接带入改模需求。原始文件需自行取得。工作台优先读取云端日报，期次落后或不可用时尝试 [Loliice 的日报](https://github.com/Loliice/booth-daily)，离线保留缓存。
+- **圈出问题。** 在截图上标出袖口、鞋头等部位，说明要修改什么、保留什么。点「保存并复制需求」，粘贴到所选客户端的会话后发送。修复了从素材库送去圈选时生成重复草稿的问题。
+- **随时接手。** 点「我来操作」，等到「你正在操作」再手动调整。保存后点「交回 AI」，回到原会话继续。首页可点击缩略图切换 Salt 的三套 Unity 实拍，不会变更工程。
+
+## 首次接入
+
+选择 Unity 工程和客户端，预览接入，保存并关闭目标工程后确认安装。重开 Unity 等待编译，再在工程管理中运行连接诊断。需要自行准备 Unity、VRChat SDK、客户端、模型和素材。Antigravity 仍为预览版。
+
+安装包未签名，包含受非商业许可约束的 UnityMCP-VRC，详见[第三方说明](THIRD_PARTY_NOTICES.md)。代码沿用[原工作台仓库](https://github.com/CHOCK1337/vrchat-avatar-acceptance-workflow)及其装配和验收规则。本仓库独立维护 Windows 桌面版。
 
 ### 各客户端独立 ZIP
 
@@ -22,7 +30,7 @@ BOOTH 日报提供免费、热门、部分免费和历史浏览。开源项目�
 
 完整解压到新的固定目录，先运行 `Verify-Package.cmd`。保存并关闭目标 Unity 工程，运行 `Setup.cmd`，再重开工程并按包内说明运行 `Doctor.cmd`。旧版用户请先看[升级说明](editions/README.md#upgrade)。
 
-## 这次更新了什么
+## Unity 插件的装配和验收功能
 
 - **跨本体穿衣。** 有作者提供的目标版时优先使用。两端有匹配的 Profile 时可以接入 MochiFitter，自行选择这次转换的 Prefab。没有 Profile 也可以用源衣装和两侧身体网格制作候选，随时另存副本继续手调。
 - **检查穿上和脱下的效果。** 在构建后的候选上切两轮换装菜单，换姿势检查袖口、鞋头和衣片。对照形态键联动和 PhysBone 表现，定位需要手修的部位。

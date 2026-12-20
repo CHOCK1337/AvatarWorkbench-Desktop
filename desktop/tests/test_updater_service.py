@@ -43,6 +43,12 @@ class TestUpdaterService(unittest.TestCase):
 
     def test_url_allowlist(self) -> None:
         updater_service.validate_update_url(updater_service.DEFAULT_UPDATE_FEED_URL)
+        self.assertEqual(updater_service.DEFAULT_UPDATE_FEED_URL,
+                         "https://api.github.com/repos/CHOCK1337/AvatarWorkbench-Desktop/releases?per_page=60")
+        updater_service.validate_update_url("https://github.com/CHOCK1337/AvatarWorkbench-Desktop/releases.atom")
+        with self.assertRaises(updater_service.UpdateError):
+            updater_service.validate_update_url(
+                "https://github.com/CHOCK1337/vrchat-avatar-acceptance-workflow/releases/download/desktop-v2026.12.20.1/update-manifest.json")
         updater_service.validate_update_url("https://objects.githubusercontent.com/some-asset.exe")
         with self.assertRaises(updater_service.UpdateError):
             updater_service.validate_update_url("https://evil.example/update.exe")

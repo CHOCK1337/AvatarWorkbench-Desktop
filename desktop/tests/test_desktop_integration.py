@@ -106,6 +106,37 @@ class Integration(unittest.TestCase):
         with patch.object(daily, "fetch", side_effect=[OSError("transient"), b"ok"]):
             self.assertEqual(daily.thumbnail(row["image"]), b"ok")
 
+    def test_cloud_primary_and_older_snapshot_do_not_replace_newer(self):
+        current = daily.expected_day()
+        prior = (datetime.fromisoformat(current) - timedelta(days=1)).date().isoformat()
+        def issue(day):
+            return (f'<title>{day}</title><section id="free"><a class="card" href="https://booth.pm/ja/items/10">'
+                    '<div class="name">Coat</div></a></section>').encode()
+        with patch.object(daily, "fetch", return_value=issue(current)) as get:
+            self.assertEqual(daily.load_daily()["provider"], "workbench")
+            self.assertTrue(daily.load_daily()["cached"])
+            get.assert_called_once_with(daily.CLOUD + "index.html")
+        with patch.object(daily, "fetch", side_effect=[issue(prior), issue(current)]) as get:
+            self.assertEqual(daily.load_daily(refresh=True)["provider"], "loliice")
+            self.assertEqual(get.call_args.args[0], daily.SITE + "index.html")
+        with patch.object(daily, "fetch", return_value=issue(prior)):
+            held = daily.load_daily(refresh=True)
+            self.assertEqual(held["day"], current)
+            self.assertTrue(held["offline"])
+        self.assertTrue(paths.is_allowed_external_url(daily.CLOUD_HOME))
+        self.assertFalse(paths.is_allowed_external_url(daily.CLOUD_HOME + "any"))
+
+    def test_cloud_failure_uses_original_source_and_history(self):
+        day = daily.expected_day()
+        source = (f'<title>{day}</title><section id="hot"><a class="card" href="https://booth.pm/ja/items/12">'
+                  '<div class="name">Cap</div></a></section>').encode()
+        with patch.object(daily, "fetch", side_effect=[OSError("503"), source]):
+            self.assertEqual(daily.load_daily()["provider"], "loliice")
+        with patch.object(daily, "fetch", side_effect=[b"not a report", OSError("timeout"), source]):
+            self.assertEqual(daily.load_daily(day)["provider"], "loliice")
+        with patch.object(daily, "fetch", side_effect=[b'<a href="2026-12-20.html">', b'<a href="2026-12-19.html">']):
+            self.assertEqual(daily.load_archive(), ["2026-12-20", "2026-12-19"])
+
     def test_feed_filters_plugins_draft_preview_and_validates_tag(self):
         doc = [{"tag_name":"codex-v9.9.9"}, {"tag_name":"desktop-v2026.12.24", "draft":True},
                {"tag_name":"desktop-v2026.12.23","prerelease":True},

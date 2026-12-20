@@ -43,7 +43,7 @@ SOFTWARE.
 - [Qt for Python 源码](https://code.qt.io/cgit/pyside/pyside-setup.git/?h=v6.12.1)
 - [PyInstaller 及引导程序例外](https://github.com/pyinstaller/pyinstaller/blob/develop/COPYING.txt)
 
-## BOOTH 日报 · 开源项目致谢
+## BOOTH 日报 · 数据来源与致谢
 
 Loliice / booth-daily — https://github.com/Loliice/booth-daily
-桌面端独立实现阅读器。打开日报时从该公开项目读取商品信息，从 BOOTH 图片服务器读取缩略图。上游仓库未标明许可证，本安装包未收录其源码、日报或商品图片。商品、图片和商标归原权利人，使用素材前请查看对应商品条款。
+工作台衣装日报整理 BOOTH 的公开商品列表。桌面端优先读取工作台云端日报，并从 Loliice 的公开日报读取往期或备用内容。缩略图由 BOOTH 图片服务器提供。Loliice 仓库未标明许可证，本安装包未收录其源码、日报或商品图片。商品、图片和商标归原权利人，使用素材前请查看对应商品条款。

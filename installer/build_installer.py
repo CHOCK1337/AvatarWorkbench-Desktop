@@ -496,10 +496,11 @@ def write_update_manifest(output_dir: Path, record: dict, release_date: str) -> 
     ver = record["app_version"]
     exe_name = record["file"]
     notes = (
-        f"## Avatar Workbench v{ver}\n\n"
-        "- 首页展示 Salt 的三套 Unity 实拍衣装，点击右侧缩略图切换，不改动工程。\n"
-        "- 修复素材库一次送去圈选生成两张重复草稿的问题。\n"
-        "- 日报来源与开源项目致谢 [Loliice / booth-daily](https://github.com/Loliice/booth-daily)。"
+        f"## Avatar Workbench Desktop v{ver}\n\n"
+        "- 桌面版迁至独立仓库。首次从原仓库版本迁移，请手动安装到原目录。\n"
+        "- BOOTH 衣装日报优先读取工作台云端，主站不可用或期次落后时尝试 Loliice，离线保留缓存。\n"
+        "- 可在商品卡上切换配色和配件图，将商品链接加入改模需求。\n"
+        "- 首页换成 Salt 三套 Unity 实拍，修复从素材库送去圈选时生成重复草稿的问题。"
     )
     payload = {
         "format": "avatar-workbench-update-manifest-v1",
@@ -511,7 +512,7 @@ def write_update_manifest(output_dir: Path, record: dict, release_date: str) -> 
         "installer": {
             "file": exe_name,
             "url": (
-                f"https://github.com/CHOCK1337/vrchat-avatar-acceptance-workflow/"
+                f"https://github.com/CHOCK1337/AvatarWorkbench-Desktop/"
                 f"releases/download/desktop-v{ver}/{exe_name}"
             ),
             "sha256": record["sha256"],

@@ -19,9 +19,9 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, url2pathn
 from .paths import atomic_write_json, get_desktop_data_root, read_json_safe, utc_now_iso
 
 DEFAULT_UPDATE_FEED_URL = (
-    "https://api.github.com/repos/CHOCK1337/vrchat-avatar-acceptance-workflow/releases?per_page=60"
+    "https://api.github.com/repos/CHOCK1337/AvatarWorkbench-Desktop/releases?per_page=60"
 )
-DEFAULT_APP_VERSION = "2026.12.20.3"
+DEFAULT_APP_VERSION = "2026.12.20.4"
 MANIFEST_FORMAT = "avatar-workbench-update-manifest-v1"
 
 ALLOWED_PROD_HOSTS = {
@@ -29,8 +29,8 @@ ALLOWED_PROD_HOSTS = {
     "release-assets.githubusercontent.com",
     "github-releases.githubusercontent.com",
 }
-ALLOWED_REPO_PREFIX = "/repos/CHOCK1337/vrchat-avatar-acceptance-workflow"
-ALLOWED_WEB_PREFIX = "/CHOCK1337/vrchat-avatar-acceptance-workflow"
+ALLOWED_REPO_PREFIX = "/repos/CHOCK1337/AvatarWorkbench-Desktop"
+ALLOWED_WEB_PREFIX = "/CHOCK1337/AvatarWorkbench-Desktop"
 
 
 class UpdateError(RuntimeError):

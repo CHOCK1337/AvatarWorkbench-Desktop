@@ -209,6 +209,11 @@ class TestBuildInstaller(unittest.TestCase):
             self.assertEqual(m["version"], "2026.12.15")
             self.assertEqual(m["installer"]["sha256"], "a" * 64)
             self.assertEqual(m["installer"]["bytes"], 123456)
+            self.assertEqual(
+                m["installer"]["url"],
+                "https://github.com/CHOCK1337/AvatarWorkbench-Desktop/releases/download/"
+                "desktop-v2026.12.15/AvatarWorkbench_Setup_20261215_Win64.exe",
+            )
 
     def test_isl_key_and_placeholder_parity_with_default_isl(self) -> None:
         try:
