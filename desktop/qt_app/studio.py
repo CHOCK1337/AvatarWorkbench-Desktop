@@ -1,11 +1,13 @@
 """Studio landing page and native Qt transitions."""
 import math
-from PySide6.QtCore import (QPointF, QRectF, Qt, QEasingCurve, QVariantAnimation, QSettings)
-from PySide6.QtGui import QColor, QPainter, QPen, QPainterPath, QFont, QPolygonF
+from pathlib import Path
+import sys
+from PySide6.QtCore import (QPointF, QRectF, QSize, Qt, QEasingCurve, QVariantAnimation, QSettings)
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPainterPath, QPixmap
 from PySide6.QtWidgets import (QWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel,
-    QPushButton, QGraphicsOpacityEffect, QSizePolicy)
+    QButtonGroup, QPushButton, QGraphicsOpacityEffect, QSizePolicy)
 from PySide6.QtGui import QLinearGradient
-from qt_app.widgets.print_art import INK, star
+from qt_app.widgets.print_art import INK, star, sticker
 from qt_app.theme import COLORS
 from qt_app.icons import get_icon
 
@@ -55,16 +57,41 @@ def transition(stack, page):
 
 
 class Pattern(QFrame):
-    """A framed editorial portrait with a slowly drawn orbital stitch."""
+    """Local Unity portraits. Switching examples never changes a project or outfit."""
+    PORTRAITS = (
+        ("黑银骑士服", "studio-avatar.png"),
+        ("连帽衫", "salt-hoodie.png"),
+        ("花蕾裙", "salt-blossom.png"),
+    )
+
     def __init__(self, state, choose):
         super().__init__()
-        from pathlib import Path
-        import sys
-        from PySide6.QtGui import QPixmap
         self.setMinimumHeight(194)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         source = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
-        self.photo = QPixmap(str(source / "assets/studio-avatar.png"))
+        self.portraits = []
+        self.looks = QButtonGroup(self)
+        for index, (name, file) in enumerate(self.PORTRAITS):
+            image = QPixmap(str(source / "assets" / file))
+            self.portraits.append(image)
+            button = QPushButton(self)
+            button.setAccessibleName(f"首页展示 Salt · {name}")
+            button.setToolTip(f"预览 Salt · {name}（仅切换首页图片）")
+            button.setCursor(Qt.PointingHandCursor)
+            button.setCheckable(True)
+            button.setStyleSheet("""
+                QPushButton {background:#fff8ef;border:2px solid #302126;border-radius:12px;padding:0;}
+                QPushButton:hover {background:#fff2b4;}
+                QPushButton:checked {background:#ffae98;border:3px solid #302126;}
+                QPushButton:focus {border-color:#b61c39;}
+            """)
+            side = int(image.height() * .66)
+            closeup = image.copy((image.width()-side)//2, 0, side, side)
+            button.setIcon(QIcon(closeup.scaledToWidth(144, Qt.SmoothTransformation)))
+            self.looks.addButton(button, index)
+        self.looks.idClicked.connect(self.show_portrait)
+        self.looks.button(0).setChecked(True)
+        self.photo = self.portraits[0]
         self.scaled = QPixmap()
         self.phase = .28
         self.anim = QVariantAnimation(self)
@@ -116,6 +143,11 @@ class Pattern(QFrame):
         self.sync()
         state.projects_changed.connect(self.sync)
 
+    def show_portrait(self, index):
+        self.photo = self.portraits[index]
+        self.scaled = QPixmap()
+        self.update()
+
     def sync(self, *_):
         proj = self.state.active_project_dict()
         if proj:
@@ -143,6 +175,11 @@ class Pattern(QFrame):
 
     def resizeEvent(self, event):
         short = self.height() < 275
+        side = min(66, (self.height()-50)//3)
+        for index, button in enumerate(self.looks.buttons()):
+            button.setFixedSize(side, side)
+            button.setIconSize(QSize(side-8, side-8))
+            button.move(self.width()-side-24, (self.height()-side)//2+(index-1)*(side+10))
         self.box.setContentsMargins(54 if self.width()>1100 else 32, 10, 10, 10)
         self.box.setSpacing(5 if short else 10)
         self.head.setStyleSheet(f"font-size:{32 if short else 46}px;font-weight:700;")
@@ -176,7 +213,7 @@ class Pattern(QFrame):
         tint.setColorAt(1, QColor("#e9dafa"))
         p.fillPath(frame, tint)
         t = self.phase*math.tau
-        x, y = w*.727, h*.5
+        x, y = w*.696, h*.5
         radius = min(.223*w, .62*h)
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(252, 105, 99, 65))
@@ -201,16 +238,20 @@ class Pattern(QFrame):
         p.drawEllipse(QPointF(0, 0), radius*1.58+6, radius*.59+7)
         p.restore()
         if not self.photo.isNull():
-            width = int(min(w*.57, h*1.54))
+            width = int(min(w*.72, h*1.47))
             dpr = self.devicePixelRatioF()
             if self.scaled.width()!=int(width*dpr):
                 self.scaled=self.photo.scaledToWidth(int(width*dpr), Qt.SmoothTransformation)
                 self.scaled.setDevicePixelRatio(dpr)
-            p.drawPixmap(QPointF(x-width*.45, max(5., h-self.scaled.height()/dpr)), self.scaled)
+            top = max(h*.012, h-self.scaled.height()/dpr)
+            p.drawPixmap(QPointF(x-width*.5, top), self.scaled)
+            if w > 1030 and h > 290:
+                title = self.PORTRAITS[self.looks.checkedId()][0]
+                sticker(p, f"SALT   /   {title}", INK, w*.473, h-55, -4)
         p.setPen(QPen(QColor(INK), 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         for i, (a,b,r,fill) in enumerate([
-                (.433,.22,16,"#fff8d2"), (.46,.3,7,"#fffef6"), (.942,.19,19,"#fffdf4"),
-                (.923,.32,8,"#fff8ae"), (.50,.76,13,"#fffdf4"), (.48,.83,6,"#ffc967")]):
+                (.433,.22,16,"#fff8d2"), (.46,.3,7,"#fffef6"), (.882,.19,19,"#fffdf4"),
+                (.896,.30,8,"#fff8ae"), (.50,.68,13,"#fffdf4"), (.48,.74,6,"#ffc967")]):
             star(p, w*a, h*b+4*math.sin(t+i), r, 4, fill)
         p.setClipping(False)
         p.setBrush(Qt.NoBrush)

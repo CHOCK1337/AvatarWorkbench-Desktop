@@ -221,6 +221,50 @@ class QtViewsTest(unittest.TestCase):
         view.search.setText("no_such_item")
         self.assertFalse(view.buttons)
 
+    def test_salt_portraits_are_local_and_do_not_change_the_project(self) -> None:
+        from qt_app.studio import Pattern
+        landing = Pattern(self.state, self.fail)
+        self.addCleanup(landing.close)
+        project = self.state.active_project
+        keys = set()
+        for size in ((936, 194), (1352, 470)):
+            landing.resize(*size)
+            landing.show()
+            _pump(50)
+            for index, (_, filename) in enumerate(Pattern.PORTRAITS):
+                button = landing.looks.button(index)
+                self.assertTrue(landing.rect().contains(button.geometry()))
+                button.click()
+                landing.grab()
+                self.assertFalse(landing.scaled.isNull())
+                self.assertTrue(landing.photo.hasAlphaChannel())
+                self.assertEqual(landing.photo.toImage(), QImage(str(DESKTOP_ROOT / "assets" / filename))
+                                 .convertToFormat(landing.photo.toImage().format()))
+                keys.add(landing.photo.cacheKey())
+        self.assertEqual(len(keys), 3)
+        self.assertEqual(self.state.active_project, project)
+        self.assertFalse(self.state.staged_resources or self.state.staged_booth_refs)
+
+    def test_library_send_imports_exactly_one_draft(self) -> None:
+        from qt_app.main_window import MainWindow
+        from services import workbench_service as wb
+        from PySide6.QtWidgets import QPushButton
+
+        w = MainWindow(self.state, initial_tab="library", auto_check_updates=False)
+        self.addCleanup(w.close)
+        w.show()
+        _pump(200)
+        lib = w._views["library"]
+        lib._current_img_path = str(self.pkg_png)
+        button = next(b for b in lib.findChildren(QPushButton) if b.text() == "送去圈选反馈")
+        button.click()
+        _pump(480)
+        stage = w._views["workbench"]
+        self.assertIs(w.stack.currentWidget(), stage)
+        drafts = list((wb.resolve_workbench_space(str(self.proj)) / "drafts").glob("*.png"))
+        self.assertEqual(len(drafts), 1)
+        self.assertEqual(Path(stage.annotator.image_path()).read_bytes(), self.pkg_png.read_bytes())
+
     def test_annotator_draw_and_export_png(self) -> None:
         w = ScreenshotAnnotatorWidget()
         w.resize(640, 480)

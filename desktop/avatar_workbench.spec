@@ -15,6 +15,8 @@ BUILD_META_FILE = Path(os.environ["AW_BUILD_META_FILE"]) if os.environ.get("AW_B
 datas = [
     (str(ICON_PATH), "."),
     (str(SPEC_DIR / "assets" / "studio-avatar.png"), "assets"),
+    (str(SPEC_DIR / "assets" / "salt-hoodie.png"), "assets"),
+    (str(SPEC_DIR / "assets" / "salt-blossom.png"), "assets"),
     (str(Path(sys.base_prefix) / "LICENSE.txt"), "licenses/CPython"),
     (str(REPO_ROOT / "installer" / "licenses" / "*.txt"), "licenses/Qt"),
 ]

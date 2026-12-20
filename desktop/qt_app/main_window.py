@@ -114,7 +114,6 @@ class MainWindow(QMainWindow):
         state.staging_changed.connect(self._update_staging_badge)
         state.toast_requested.connect(self._show_toast)
         state.navigate_requested.connect(self.switch_tab)
-        state.annotate_image_requested.connect(self._handle_annotate_request)
         state.update_status_changed.connect(self._on_update_status_changed)
         state.request_app_quit.connect(self._handle_quit_request)
 
@@ -329,12 +328,6 @@ class MainWindow(QMainWindow):
     def _handle_quit_request(self) -> None:
         self.state.release_single_instance_mutex()
         QApplication.quit()
-
-    def _handle_annotate_request(self, image_path: str) -> None:
-        self.switch_tab("workbench")
-        wb = self._views.get("workbench")
-        if wb is not None and hasattr(wb, "load_image_for_annotation"):
-            wb.load_image_for_annotation(image_path)
 
     def _sync_project_selector(self, projects: list[dict], active_project: str | None) -> None:
         self._updating_combo = True

@@ -497,9 +497,8 @@ def write_update_manifest(output_dir: Path, record: dict, release_date: str) -> 
     exe_name = record["file"]
     notes = (
         f"## Avatar Workbench v{ver}\n\n"
-        "- 全部七个页面采用横排导航、珊瑚色刊头与暖白卡片，小窗口保留中文导航。\n"
-        "- BOOTH 日报换用珊瑚色刊头和多图卡片，支持按日期浏览、切换预览图和中日文标签检索。\n"
-        "- 标明热门排名与变体价格，点选商品即可带回改模需求。\n"
+        "- 首页展示 Salt 的三套 Unity 实拍衣装，点击右侧缩略图切换，不改动工程。\n"
+        "- 修复素材库一次送去圈选生成两张重复草稿的问题。\n"
         "- 日报来源与开源项目致谢 [Loliice / booth-daily](https://github.com/Loliice/booth-daily)。"
     )
     payload = {
