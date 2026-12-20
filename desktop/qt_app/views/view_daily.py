@@ -1,43 +1,89 @@
-"""Native, on-demand BOOTH Daily gallery."""
+"""Native BOOTH Daily gallery. Only the visible products request preview images."""
 from collections import OrderedDict
-from PySide6.QtCore import Qt, QTimer, QSize, QEasingCurve, QVariantAnimation
-from PySide6.QtGui import QPixmap, QPainter, QPainterPath, QColor
-from PySide6.QtWidgets import (QWidget, QLabel, QPushButton, QHBoxLayout, QVBoxLayout,
-    QFrame, QComboBox, QLineEdit, QGridLayout, QScrollArea, QSizePolicy, QCheckBox)
-from qt_app.theme import COLORS
+from PySide6.QtCore import Qt, QTimer, QSize, QPoint, QRect, QEasingCurve, QVariantAnimation
+from PySide6.QtGui import QPixmap, QPainter, QPainterPath, QColor, QIcon
+from PySide6.QtWidgets import (
+    QWidget, QLabel, QPushButton, QHBoxLayout, QVBoxLayout, QFrame, QComboBox,
+    QLineEdit, QGridLayout, QScrollArea, QSizePolicy, QCheckBox, QButtonGroup,
+)
+from shiboken6 import isValid
+from qt_app.icons import get_icon
 from qt_app.workers import run_async
+from qt_app.widgets.print_art import Masthead, Stripes, Paper, PaperCard, sticker, INK, RED
 from services import daily_service as daily
 
 
+STYLE = """
+QWidget#Daily {color:#302126;}
+QPushButton {border:0; border-radius:8px; background:transparent; color:#302126; font-size:13px; padding:5px 10px;}
+QPushButton:hover {background:#ffe1d6;}
+QPushButton:focus {border:1px solid #c82b43;}
+QPushButton:disabled {color:#aa9290;}
+QFrame#Issues {background:#fffaf6; border-left:2px solid #302126; border-right:2px solid #302126;}
+QFrame#Issues QPushButton:checked {background:#302126; color:white; font-weight:600;}
+QFrame#Issues QComboBox {padding:4px 25px 4px 10px; border:1px solid #e3c7bf; background:#fff7f3; font-size:13px;}
+QFrame#Categories {background:#302126;}
+QFrame#Categories QPushButton {font-weight:600; color:#382126; background:#fffaf6; border-radius:16px; padding:6px 15px;}
+QFrame#Categories QPushButton:hover {background:#ffdfd3;}
+QFrame#Categories QPushButton:checked {background:#ff7869; color:#251621; border:1px solid #ffb59a;}
+QFrame#Categories QLineEdit {color:#302126; font-size:13px; border:none; background:white; padding:6px 12px; border-radius:16px;}
+QFrame#Categories QCheckBox {color:white;}
+QFrame#Categories QCheckBox::indicator:checked {background:#e64556; border:1px solid #ff8e81;}
+QPushButton#Pick {border:1.5px solid #302126; background:#ffdfd2; font-weight:600; padding:4px 11px; border-radius:14px;}
+QPushButton#Pick:hover {background:#ffc4af;}
+QPushButton#Pick:checked {background:#bd2b40; color:white; border-color:#bd2b40;}
+QPushButton#Thumb {background:#f6eee9; padding:1px; border-radius:6px; border:2px solid transparent;}
+QPushButton#Thumb:hover {border:2px solid #ff9f8b;}
+QPushButton#Thumb:checked {border:2px solid #e3394b;}
+QPushButton#Reload {background:#fffaf6; border:2px solid #302126; border-radius:16px; font-weight:600;}
+QPushButton#Reload:hover {background:#fff0eb;}
+QScrollBar:vertical {background:#fff4ee; width:9px;}
+QScrollBar::handle:vertical {background:#d89e90; min-height:28px; border-radius:4px;}
+"""
+
+
+def text_label(text, css=""):
+    label = QLabel()
+    label.setTextFormat(Qt.PlainText)
+    label.setText(text)
+    if css:
+        label.setStyleSheet(css)
+    return label
+
+
+def action(text, hint, slot):
+    button = QPushButton(text)
+    button.setAccessibleName(hint)
+    button.setToolTip(hint)
+    button.setCursor(Qt.PointingHandCursor)
+    button.clicked.connect(slot)
+    return button
+
+
 class Photo(QPushButton):
-    def __init__(self, title):
+    def __init__(self, title, badge):
         super().__init__()
-        self.setObjectName("Cover")
+        self.badge = badge
         self.setCursor(Qt.PointingHandCursor)
         self.setAccessibleName("在 BOOTH 打开 " + title)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.setFixedHeight(174)
         self.pic = QPixmap()
         self.msg = "加载图片…"
         self.zoom = QVariantAnimation(self)
         self.zoom.setStartValue(1.)
-        self.zoom.setEndValue(1.055)
+        self.zoom.setEndValue(1.04)
         self.zoom.setDuration(210)
         self.zoom.setEasingCurve(QEasingCurve.OutCubic)
         self.zoom.valueChanged.connect(lambda _: self.update())
 
     def enterEvent(self, event):
         from qt_app.studio import motion
-        if not motion():
-            return super().enterEvent(event)
-        self.zoom.setDirection(QVariantAnimation.Forward)
-        self.zoom.start()
+        if motion():
+            self.zoom.setDirection(QVariantAnimation.Forward)
+            self.zoom.start()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
-        from qt_app.studio import motion
-        if not motion():
-            return super().leaveEvent(event)
         self.zoom.setDirection(QVariantAnimation.Backward)
         self.zoom.start()
         super().leaveEvent(event)
@@ -46,17 +92,22 @@ class Photo(QPushButton):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         clip = QPainterPath()
-        clip.addRoundedRect(self.rect().toRectF(), 12, 12)
+        clip.addRoundedRect(self.rect().toRectF().adjusted(0, 0, 0, 14), 10, 10)
         p.setClipPath(clip)
-        p.fillRect(self.rect(), QColor(COLORS["control"]))
+        p.fillRect(self.rect(), QColor("#fff6f0"))
         if self.pic.isNull():
-            p.setPen(QColor(COLORS["faint"]))
+            p.setPen(QColor("#85665e"))
             p.drawText(self.rect(), Qt.AlignCenter, self.msg)
         else:
             size = self.size() * float(self.zoom.currentValue() or 1)
-            fit = self.pic.size().scaled(size, Qt.KeepAspectRatioByExpanding)
+            fit = self.pic.size().scaled(size, Qt.KeepAspectRatio)
             p.drawPixmap((self.width()-fit.width())//2, (self.height()-fit.height())//2,
                          fit.width(), fit.height(), self.pic)
+        if self.badge:
+            sticker(p, self.badge, "#de354b" if self.badge == "FREE" else "#38212a", 10, 14)
+        if self.hasFocus():
+            p.setPen(QColor(RED))
+            p.drawRect(self.rect().adjusted(1, 1, -2, -2))
         p.end()
 
 
@@ -87,74 +138,252 @@ class ProductName(QLabel):
             self.setText(self.title[:end] + "\n" + fm.elidedText(self.title[end:].lstrip(), Qt.ElideRight, width))
 
 
+class ProductCard(PaperCard):
+    def __init__(self, item, view):
+        super().__init__()
+        self.item = item
+        self.urls = item.get("images") or [item.get("image", "")]
+        self.pics = {}
+        self.thumbs = []
+        self.preview_index = 0
+        self.retry = view.schedule
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        body = QVBoxLayout(self)
+        body.setContentsMargins(3, 3, 7, 7)
+        body.setSpacing(0)
+        self.title = item["zh"] if view.translate.isChecked() and item["zh"] else item["name"]
+        group = item["group"]
+        badge = {"free": "FREE", "hot": item.get("rank", ""), "partial": "部分免费"}[group]
+        self.photo = Photo(self.title, badge)
+        self.photo.setToolTip(item["name"] + "\n" + item["shop"] + "  ·  在 BOOTH 打开")
+        self.photo.clicked.connect(lambda: view.state.open_external_url(item["url"]))
+        body.addWidget(self.photo)
+
+        strip = QHBoxLayout()
+        strip.setContentsMargins(9, 6, 9, 6)
+        strip.setSpacing(6)
+        self.choices = QButtonGroup(self)
+        for i in range(len(self.urls)):
+            thumb = action(str(i+1), f"查看第 {i+1} 张图", lambda _, index=i: self.show_image(index))
+            thumb.setObjectName("Thumb")
+            thumb.setFixedSize(38, 38)
+            thumb.setIconSize(QSize(32, 32))
+            thumb.setCheckable(True)
+            self.choices.addButton(thumb)
+            strip.addWidget(thumb)
+            self.thumbs.append(thumb)
+        self.thumbs[0].setChecked(True)
+        strip.addStretch()
+        strip.addWidget(text_label(item.get("published", ""), "color:#836861;font-size:11px;"))
+        body.addLayout(strip)
+        rule = QFrame()
+        rule.setFixedHeight(2)
+        rule.setStyleSheet("background:#302126;")
+        body.addWidget(rule)
+
+        info = QVBoxLayout()
+        info.setContentsMargins(11, 9, 11, 10)
+        info.setSpacing(5)
+        badges = QHBoxLayout()
+        badges.setSpacing(5)
+        zh = view.translate.isChecked()
+        category = (item.get("category_zh") if zh else "") or item["category"]
+        tags = [(tag["zh"] if zh and tag["zh"] else tag["name"]) for tag in item.get("tags", [])]
+        for index, caption in enumerate([category, *tags[:2]]):
+            if not caption:
+                continue
+            style = ("background:#c82b43;color:white;" if not index else
+                     "color:#533e3b;border:1px dashed #ac9189;")
+            label = text_label(caption, style + "padding:1px 5px;border-radius:5px;font-size:11px;")
+            label.setToolTip(caption)
+            label.setText(label.fontMetrics().elidedText(caption, Qt.ElideRight, 82 if not index else 54))
+            label.setFixedHeight(20)
+            badges.addWidget(label)
+        badges.addStretch()
+        info.addLayout(badges)
+        name = ProductName(self.title)
+        name.setStyleSheet("color:#302126;font-size:14px;font-weight:600;")
+        name.setFixedHeight(41)
+        name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        name.setToolTip(self.title + "\n" + item["name"] + "\n" + item["shop"])
+        info.addWidget(name)
+        bottom = QHBoxLayout()
+        bottom.setSpacing(3)
+        money = QVBoxLayout()
+        money.setSpacing(0)
+        variant = item.get("variant", "")
+        price = item.get("cny") or item["price"] or ("免费" if group == "free" else "查看价格")
+        details = item["price"].split(" · ")[0]
+        if "部分免费" in variant or group == "partial":
+            details += " · 有免费变体"
+        elif variant:
+            details += " · " + ("含赞助款" if "赞助" in variant else variant)
+        else:
+            details += " · " + item["shop"]
+        for caption, css in [(price, "font-size:16px;font-weight:700;color:#c52940;"),
+                             (details, "font-size:11px;color:#705955;")]:
+            label = text_label(caption, css)
+            label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            label.setToolTip("\n".join([item["shop"], item["price"], variant, "人民币估值来自日报，以商品页为准"]))
+            money.addWidget(label)
+        bottom.addLayout(money, 1)
+        self.pick = action("+ 选用", "作为商品参考加入改模需求", lambda: view.state.toggle_staged_booth_ref(item))
+        self.pick.setObjectName("Pick")
+        self.pick.setCheckable(True)
+        self.pick.setFixedSize(74, 31)
+        bottom.addWidget(self.pick)
+        info.addLayout(bottom)
+        body.addLayout(info)
+
+    def show_image(self, index):
+        if index in self.pics and self.pics[index].isNull() and self.urls[index]:
+            del self.pics[index]
+            self.retry()
+        self.display(index)
+
+    def display(self, index):
+        self.preview_index = index
+        self.photo.pic = self.pics.get(index, QPixmap())
+        self.photo.msg = "点击打开商品" if index in self.pics else "加载图片…"
+        self.photo.update()
+
+    def received(self, index, pic):
+        self.pics[index] = pic
+        if not pic.isNull():
+            thumb = self.thumbs[index]
+            thumb.setToolTip(f"查看第 {index+1} 张图")
+            thumb.setIcon(QIcon(pic))
+            thumb.setText("")
+        if index == self.preview_index:
+            self.display(index)
+        if pic.isNull():
+            self.thumbs[index].setText("↻")
+            self.thumbs[index].setToolTip("重新加载这张商品图")
+
+    def set_picked(self, selected):
+        self.selected = selected
+        self.pick.setText("✓ 已选" if selected else "+ 选用")
+        self.pick.setChecked(selected)
+        self.update()
+
+
 class DailyView(QWidget):
+    PAGE_SIZE = 12
+
     def __init__(self, state, parent=None):
         super().__init__(parent)
         self.state = state
         self.report = {}
         self.photos = OrderedDict()
+        self.cards = []
         self.buttons = {}
-        self.page = self.generation = self.request = 0
+        self.inflight = set()
+        self.page = self.request = 0
         self.current = "free"
         self.loaded = False
+        self.setObjectName("Daily")
+        self.setStyleSheet(STYLE)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(12)
-        head = QHBoxLayout()
-        self.status = QLabel()
-        self.status.setProperty("role", "heading")
-        self.status.setTextFormat(Qt.PlainText)
-        head.addWidget(self.status, 1)
-        self.dates = QComboBox()
-        self.dates.addItem("最新一期", "")
-        self.dates.activated.connect(lambda _: self.reload())
-        self.refresh = QPushButton("刷新")
-        self.refresh.clicked.connect(lambda: self.reload(True))
-        head.addWidget(self.dates)
+        outer.setSpacing(0)
+        self.mast = mast = Masthead()
+        head = QHBoxLayout(mast)
+        head.setContentsMargins(20, 0, 20, 0)
+        head.addStretch()
+        issue = QVBoxLayout()
+        issue.setSpacing(0)
+        issue.setAlignment(Qt.AlignVCenter)
+        self.status = text_label("读取日报中", "color:#302126;font-size:17px;font-weight:700;")
+        self.status.setAlignment(Qt.AlignRight)
+        issue.addWidget(self.status)
+        issue.addWidget(text_label("每日 10:00 更新", "font-size:12px;color:#563632;"), 0, Qt.AlignRight)
+        head.addLayout(issue)
+        head.addSpacing(10)
+        self.refresh = action(" 刷新", "重新读取本期日报", lambda: self.reload(True))
+        self.refresh.setIcon(get_icon("refresh", INK, 16))
+        self.refresh.setObjectName("Reload")
+        self.refresh.setFixedSize(86, 34)
         head.addWidget(self.refresh)
-        outer.addLayout(head)
-        bar = QHBoxLayout()
+        outer.addWidget(mast)
+
+        dates = QFrame()
+        dates.setObjectName("Issues")
+        dates.setFixedHeight(46)
+        dates_row = QHBoxLayout(dates)
+        dates_row.setContentsMargins(16, 5, 16, 5)
+        dates_row.setSpacing(6)
+        dates_row.addWidget(text_label("往期日报", "font-size:13px;font-weight:600;"))
+        self.short_dates = []
+        for i in range(7):
+            b = action("", "日期", lambda _, n=i: self.choose_day(n))
+            b.setCheckable(True)
+            b.setFixedHeight(28)
+            b.setVisible(False)
+            dates_row.addWidget(b)
+            self.short_dates.append(b)
+        dates_row.addStretch()
+        self.dates = QComboBox()
+        self.dates.setFixedWidth(151)
+        self.dates.setAccessibleName("全部往期")
+        self.dates.addItem("最新一期", "")
+        self.dates.activated.connect(self.choose_day)
+        dates_row.addWidget(self.dates)
+        outer.addWidget(dates)
+
+        bar = QFrame()
+        bar.setFixedHeight(55)
+        bar.setObjectName("Categories")
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(14, 8, 14, 8)
+        layout.setSpacing(9)
         self.tabs = {}
         for key, caption in daily.GROUPS.items():
-            btn = QPushButton(caption)
+            btn = action(caption, caption, lambda _, k=key: self.select(k))
             btn.setCheckable(True)
-            btn.setProperty("chip","true")
-            btn.clicked.connect(lambda _=False, k=key: self.select(k))
-            bar.addWidget(btn)
+            btn.setFixedHeight(32)
+            layout.addWidget(btn)
             self.tabs[key] = btn
-        self.translate = QCheckBox("中文标题")
+        layout.addStretch()
+        self.translate = QCheckBox("译为中文")
+        self.translate.setToolTip("显示日报提供的中文商品名和标签，缺少翻译时显示原文")
         self.translate.setChecked(True)
-        self.translate.toggled.connect(lambda: self.render())
-        bar.addStretch()
-        bar.addWidget(self.translate)
+        self.translate.toggled.connect(lambda: self.render(keep_position=True))
+        layout.addWidget(self.translate)
+        layout.addSpacing(7)
         self.search = QLineEdit()
         self.search.setClearButtonEnabled(True)
-        self.search.setPlaceholderText("搜商品、店铺或分类")
-        self.search.setMinimumWidth(220)
-        self.search.setMaximumWidth(350)
+        self.search.setFixedHeight(32)
+        self.search.setPlaceholderText("搜索商品、店铺或标签")
+        self.search.setMinimumWidth(165)
+        self.search.setMaximumWidth(292)
         self.search.textChanged.connect(lambda: self.select(self.current))
-        bar.addWidget(self.search)
-        outer.addLayout(bar)
+        layout.addWidget(self.search, 2)
+        outer.addWidget(bar)
+        outer.addWidget(Stripes())
         self.area = QScrollArea()
         self.area.setFrameShape(QFrame.NoFrame)
         self.area.setWidgetResizable(True)
         self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.area.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
+        self.area.verticalScrollBar().valueChanged.connect(self.schedule)
         outer.addWidget(self.area, 1)
-        bottom = QHBoxLayout()
-        credit = QPushButton("开源项目致谢  ·  Loliice / booth-daily  ↗")
-        credit.setProperty("variant", "ghost")
-        credit.setToolTip("公开日报来自 Loliice/booth-daily，仓库未注明许可证。商品与图片归原作者。")
-        credit.clicked.connect(lambda: state.open_external_url(daily.SOURCE))
-        bottom.addWidget(credit)
-        bottom.addStretch()
-        self.prev = QPushButton("上一页")
-        self.next = QPushButton("下一页")
+        footer = QHBoxLayout()
+        self.credit = action("开源致谢  ·  Loliice / booth-daily  ↗", "查看项目源仓库",
+                             lambda: state.open_external_url(daily.SOURCE))
+        self.original = action("查看原站  ↗", "打开 BOOTH 日报首页", lambda: state.open_external_url(daily.SITE))
+        footer.addWidget(self.credit)
+        footer.addWidget(self.original)
+        footer.addStretch()
+        self.prev = action("上一页", "上一页", lambda: self.move_page(-1))
+        self.next = action("下一页", "下一页", lambda: self.move_page(1))
         self.number = QLabel()
-        self.prev.clicked.connect(lambda: self.move_page(-1))
-        self.next.clicked.connect(lambda: self.move_page(1))
         for widget in (self.prev, self.number, self.next):
-            bottom.addWidget(widget)
-        outer.addLayout(bottom)
+            footer.addWidget(widget)
+        outer.addSpacing(6)
+        outer.addLayout(footer)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.load_visible)
         state.staging_changed.connect(self.sync_buttons)
         self.select("free")
 
@@ -162,34 +391,61 @@ class DailyView(QWidget):
         if not self.loaded:
             self.loaded = True
             self.reload()
-            run_async(daily.load_archive, on_success=self.archive, owner=self)
+        self.schedule()
 
     def archive(self, dates):
+        current = self.dates.currentData()
+        self.dates.clear()
+        self.dates.addItem("最新一期", "")
         for day in dates:
             self.dates.addItem(day, day)
+        if current and current not in dates:
+            self.dates.addItem(current, current)
+        self.dates.setItemText(0, f"最新 · 共 {self.dates.count()} 期")
+        self.dates.setCurrentIndex(max(0, self.dates.findData(current)))
+        self.sync_dates()
+
+    def sync_dates(self):
+        for i, btn in enumerate(self.short_dates):
+            btn.setVisible(i < self.dates.count())
+            day = self.dates.itemData(i)
+            btn.setText(day[5:].replace("-", "/") if day else "最新")
+            btn.setAccessibleName(day or "最新一期")
+            btn.setToolTip(day or "最新一期")
+            btn.setChecked(i == self.dates.currentIndex())
+
+    def choose_day(self, index):
+        self.dates.setCurrentIndex(index)
+        self.sync_dates()
+        self.reload()
 
     def reload(self, refresh=False):
         self.request += 1
         req = self.request
-        self.status.setText("正在读取日报…")
+        self.status.setText("正在更新…")
         self.refresh.setEnabled(False)
         self.report = {}
+        self.sync_dates()
         self.render()
+        if refresh or self.dates.count() == 1:
+            run_async(daily.load_archive, on_success=lambda days: self.archive(days)
+                      if req == self.request else None, owner=self)
 
         def ok(report):
             if req != self.request:
                 return
             self.report = report
-            tip = "离线缓存" if report.get("offline") else "缓存" if report.get("cached") else "刚刚更新"
-            self.status.setText(f'{report["day"]}    ·    {tip}')
-            self.status.setToolTip(report.get("offline", ""))
+            prefix = "离线 · " if report.get("offline") else ""
+            self.status.setText(prefix + report["day"])
+            self.status.setToolTip(report.get("offline") or "高峰期发布可能延迟，以当期日期为准")
             self.select(self.current)
 
         def fail(err):
             if req == self.request:
-                self.status.setText("加载失败，请检查网络后刷新")
+                self.status.setText("加载失败")
                 self.status.setToolTip(str(err))
                 self.loaded = False
+                self.render()
 
         run_async(daily.load_daily, self.dates.currentData(), refresh, on_success=ok, on_error=fail,
                   on_finally=lambda: self.refresh.setEnabled(True) if req == self.request else None, owner=self)
@@ -203,105 +459,120 @@ class DailyView(QWidget):
         self.render()
 
     def sync_buttons(self, *_):
-        for key, btn in self.buttons.items():
-            chosen = self.state.is_booth_ref_staged(key)
-            btn.setText("已选" if chosen else "选用")
-            btn.setChecked(chosen)
+        for card in self.cards:
+            card.set_picked(self.state.is_booth_ref_staged(card.item["id"]))
 
-    def render(self):
-        self.generation += 1
+    def render(self, keep_position=False):
+        offset = self.area.verticalScrollBar().value() if keep_position else 0
         self.buttons.clear()
+        self.cards.clear()
         query = self.search.text().strip().casefold()
-        rows = [i for i in self.report.get("items", []) if not query or
-                query in " ".join(i[k] for k in ("name", "zh", "id", "category", "shop")).casefold()]
-        for key, btn in self.tabs.items():
-            btn.setChecked(self.current == key)
-            btn.setText(f"{daily.GROUPS[key]}  {sum(i['group'] == key for i in rows)}")
+        rows = [i for i in self.report.get("items", []) if not query or daily.matches(i, query)]
+        for key, button in self.tabs.items():
+            button.setChecked(self.current == key)
+            count = sum(i["group"] == key for i in rows)
+            button.setText(f"{daily.GROUPS[key]}   {count}")
         rows = [i for i in rows if i["group"] == self.current]
-        pages = max(1, (len(rows)+7)//8)
+        pages = max(1, (len(rows)+self.PAGE_SIZE-1)//self.PAGE_SIZE)
         self.page = max(0, min(self.page, pages-1))
         self.number.setText(f"  {self.page+1} / {pages}  ")
         self.prev.setEnabled(self.page > 0)
-        self.next.setEnabled(self.page+1 < pages)
-        content = QWidget()
-        grid = QGridLayout(content)
-        grid.setContentsMargins(0, 0, 4, 0)
-        grid.setSpacing(16)
-        for col in range(4):
-            grid.setColumnStretch(col, 1)
+        self.next.setEnabled(self.page + 1 < pages)
+        content = Paper()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(11)
         if not rows:
-            note = QLabel("没有匹配的商品" if self.report else "免费、热门与部分免费商品将在这里显示")
+            message = ("没有匹配的商品，试试其他关键词或分类" if self.report else
+                       "检查网络后点击刷新" if not self.loaded else "正在读取日报…")
+            note = text_label(message)
             note.setAlignment(Qt.AlignCenter)
-            grid.addWidget(note, 0, 0, 1, 4)
-        for j, item in enumerate(rows[8*self.page:8*self.page+8]):
-            card = QFrame()
-            card.setProperty("panel", "true")
-            card.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-            lay = QVBoxLayout(card)
-            lay.setContentsMargins(10, 10, 10, 10)
-            lay.setSpacing(6)
-            title = item["zh"] if self.translate.isChecked() and item["zh"] else item["name"]
-            photo = Photo(title)
-            photo.setFixedHeight(max(145, min(248, (self.area.height()-224)//2)))
-            photo.setToolTip(item["name"])
-            photo.clicked.connect(lambda _=False, url=item["url"]: self.state.open_external_url(url))
-            lay.addWidget(photo)
-            label = ProductName(title)
-            label.setFixedHeight(42)
-            label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-            label.setToolTip(title + "\n" + item["name"])
-            lay.addWidget(label)
-            line = QHBoxLayout()
-            info = QLabel()
-            info.setTextFormat(Qt.PlainText)
-            info.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-            price = "免费" if item["group"] == "free" else item["price"] or "查看价格"
-            info.setText(info.fontMetrics().elidedText(price + "  ·  " + item["shop"], Qt.ElideRight, 128))
-            info.setProperty("role", "muted")
-            info.setToolTip(item["shop"] + "  " + item["category"])
-            line.addWidget(info, 1)
-            btn = QPushButton()
-            btn.setCheckable(True)
-            btn.setProperty("chip","true")
-            btn.setToolTip("作为商品参考加入改模需求")
-            btn.clicked.connect(lambda _=False, row=item: self.state.toggle_staged_booth_ref(row))
-            line.addWidget(btn)
-            lay.addLayout(line)
-            self.buttons[item["id"]] = btn
-            grid.addWidget(card, j//4, j%4)
-            self.fill(photo, item["image"])
-        if rows:
-            grid.setRowStretch(2, 1)
+            layout.addWidget(note, 1)
+        else:
+            section = QHBoxLayout()
+            heading, hint = {
+                "free": ("近两天的免费新品", "按累计收藏排序"),
+                "hot": ("近两天的热门商品", "按累计收藏排名  ·  非官方日榜"),
+                "partial": ("含免费变体的商品", "请在商品页核对免费内容"),
+            }[self.current]
+            section.addWidget(text_label(heading, "color:#302126;font-size:17px;font-weight:700;"))
+            section.addStretch()
+            section.addWidget(text_label(hint, "color:#77514d;font-size:12px;"))
+            layout.addLayout(section)
+        self.grid = QGridLayout()
+        self.grid.setSpacing(14)
+        layout.addLayout(self.grid)
+        layout.addStretch()
+        start = self.page*self.PAGE_SIZE
+        for item in rows[start:start+self.PAGE_SIZE]:
+            card = ProductCard(item, self)
+            self.cards.append(card)
+            self.buttons[item["id"]] = card.pick
+        self.reflow()
         self.area.setWidget(content)
-        self.area.verticalScrollBar().setValue(0)
+        self.area.verticalScrollBar().setValue(offset)
         self.sync_buttons()
+        self.schedule()
+
+    def reflow(self):
+        width = self.area.viewport().width() - 28
+        cols = min(6, max(2, (width + 14)//263))
+        for i in range(self.grid.columnCount()):
+            self.grid.setColumnStretch(i, 0)
+        for i in range(cols):
+            self.grid.setColumnStretch(i, 1)
+        size = max(145, (width - (cols-1)*14)//cols - 10)
+        if self.grid.count() and self.current_columns == cols:
+            for card in self.cards:
+                card.photo.setFixedHeight(size)
+            return
+        self.current_columns = cols
+        for i, card in enumerate(self.cards):
+            card.photo.setFixedHeight(size)
+            self.grid.addWidget(card, i//cols, i%cols)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        for photo in self.area.findChildren(Photo):
-            photo.setFixedHeight(max(145, min(248, (self.area.height()-224)//2)))
+        self.mast.setFixedHeight(68 if self.height() < 790 else 102)
+        self.reflow()
+        self.schedule()
 
-    def fill(self, photo, url):
-        version = self.generation
+    def schedule(self, *_):
+        if hasattr(self, "timer"):
+            self.timer.start(60)
 
-        def show(pic):
-            if version == self.generation:
-                photo.pic = pic
-                photo.msg = "点击查看商品"
-                photo.update()
+    def load_visible(self):
+        if not self.isVisible():
+            return
+        viewport = self.area.viewport()
+        window = QRect(QPoint(0, 0), viewport.size()).adjusted(0, 0, 0, 36)
+        visible = [c for c in self.cards if window.intersects(QRect(c.mapTo(viewport, QPoint()), c.size()))]
+        # Covers precede alternate angles. Scrolling drops requests not yet started.
+        for index in range(3):
+            for card in visible:
+                if index >= len(card.urls) or index in card.pics:
+                    continue
+                url = card.urls[index]
+                if url in self.photos:
+                    card.received(index, self.photos[url])
+                elif not url:
+                    card.received(index, QPixmap())
+                elif url not in self.inflight and len(self.inflight) < 6:
+                    self.inflight.add(url)
+                    run_async(daily.thumbnail, url,
+                              on_success=lambda data, key=url: self.deliver(key, data),
+                              on_error=lambda _, key=url: self.deliver(key, b""), owner=self)
 
-        def loaded(data):
-            pic = QPixmap()
-            if pic.loadFromData(data):
-                self.photos[url] = pic.scaled(QSize(600,600), Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                if len(self.photos) > 48:
-                    self.photos.popitem(last=False)
-                show(self.photos[url])
-            else:
-                show(pic)
-
-        if url in self.photos:
-            show(self.photos[url])
-        else:
-            QTimer.singleShot(130, lambda: run_async(daily.thumbnail, url, on_success=loaded,
-                              on_error=lambda _: show(QPixmap()), owner=photo) if version == self.generation else None)
+    def deliver(self, url, data):
+        self.inflight.discard(url)
+        pic = QPixmap()
+        if data and pic.loadFromData(data):
+            if len(self.photos) >= 72:
+                self.photos.popitem(last=False)
+            if max(pic.width(), pic.height()) > 600:
+                pic = pic.scaled(600, 600, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self.photos[url] = pic
+        for card in self.cards:
+            if url in card.urls and isValid(card):
+                card.received(card.urls.index(url), pic)
+        self.schedule()

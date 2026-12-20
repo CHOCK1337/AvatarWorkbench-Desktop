@@ -247,6 +247,11 @@ class WorkbenchView(QWidget):
         self._shot_name_pill.setMinimumWidth(45)
         hdr.addWidget(self._shot_name_pill)
         hdr.addStretch(1)
+        self._show_strip = QPushButton("缩略图")
+        self._show_strip.setToolTip("展开或收起截图列表")
+        self._show_strip.setProperty("chip", "true")
+        self._show_strip.setCheckable(True)
+        hdr.addWidget(self._show_strip)
         btn_import = QPushButton("导入截图")
         btn_import.setIcon(get_icon("upload", COLORS["accent_text"], 14))
         btn_import.clicked.connect(self._import_screenshot_dialog)
@@ -326,14 +331,16 @@ class WorkbenchView(QWidget):
 
         # Native QPainter annotator
         self.annotator = ScreenshotAnnotatorWidget()
+        # Let short windows fit the canvas above the filmstrip without overlap.
+        self.annotator.setMinimumHeight(92)
         self.annotator.annotations_changed.connect(self._on_annotations_changed)
         self.annotator.image_dropped.connect(self._import_dropped_image)
         lay.addWidget(self.annotator, 1)
 
         # Filmstrip
-        strip_scroll = QScrollArea()
+        self._filmstrip = strip_scroll = QScrollArea()
         strip_scroll.setWidgetResizable(True)
-        strip_scroll.setFixedHeight(78)
+        strip_scroll.setFixedHeight(68)
         strip_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         strip_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         strip_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -344,7 +351,17 @@ class WorkbenchView(QWidget):
         self._strip_lay.addStretch(1)
         strip_scroll.setWidget(strip_host)
         lay.addWidget(strip_scroll)
+        self._show_strip.toggled.connect(strip_scroll.setVisible)
+        self._show_strip.setChecked(True)
+        self._small_stage = False
         return panel
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        small = event.size().height() < 580
+        if small != self._small_stage:
+            self._small_stage = small
+            self._show_strip.setChecked(not small)
 
     def _build_composer_panel(self) -> QFrame:
         panel = QFrame()
@@ -383,7 +400,12 @@ class WorkbenchView(QWidget):
         self._attached_lay = QHBoxLayout(self._attached_host)
         self._attached_lay.setContentsMargins(0, 0, 0, 0)
         self._attached_lay.setSpacing(5)
-        lay.addWidget(self._attached_host)
+        self._attached_scroll = QScrollArea()
+        self._attached_scroll.setFrameShape(QFrame.NoFrame)
+        self._attached_scroll.setWidgetResizable(True)
+        self._attached_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._attached_scroll.setWidget(self._attached_host)
+        lay.addWidget(self._attached_scroll)
         self._rebuild_attached_chips()
 
         row = QHBoxLayout()
@@ -585,6 +607,7 @@ class WorkbenchView(QWidget):
         self._clear_layout(self._attached_lay)
         res = self.state.staged_resources
         refs = self.state.staged_booth_refs
+        self._attached_scroll.setFixedHeight(38 if res or refs else 18)
         if not res and not refs:
             hint = QLabel("可从素材库、BOOTH 日报或搜衣页添加参考")
             hint.setStyleSheet(f"color: {COLORS['faint']}; font-size: 12px;")
@@ -592,35 +615,30 @@ class WorkbenchView(QWidget):
             self._attached_lay.addStretch(1)
             return
 
-        for r in res[:6]:
-            chip = QFrame()
-            chip.setObjectName("AttachedChip")
-            chip.setStyleSheet(f"QFrame#AttachedChip {{ background: {COLORS['raised']}; border: 1px solid {COLORS['line']}; border-radius: 10px; }}")
-            cl = QHBoxLayout(chip)
-            cl.setContentsMargins(8, 2, 5, 2)
-            cl.setSpacing(4)
-            cl.addWidget(QLabel(f"素材 · {r.get('name', '')}"))
-            rm = QPushButton("×")
-            rm.setFixedSize(16, 16)
-            rm.setStyleSheet("border: none; background: transparent; padding: 0; min-height: 0;")
-            rm.clicked.connect(lambda _c, item=r: self.state.toggle_staged_resource(item))
-            cl.addWidget(rm)
-            self._attached_lay.addWidget(chip)
-
-        for b in refs[:6]:
-            chip = QFrame()
-            chip.setObjectName("AttachedBoothChip")
-            chip.setStyleSheet(f"QFrame#AttachedBoothChip {{ background: {COLORS['accent_bg']}; border: 1px solid {COLORS['accent_line']}; border-radius: 10px; }}")
-            cl = QHBoxLayout(chip)
-            cl.setContentsMargins(8, 2, 5, 2)
-            cl.setSpacing(4)
-            cl.addWidget(QLabel(f"Booth · {b.get('name', '')}"))
-            rm = QPushButton("×")
-            rm.setFixedSize(16, 16)
-            rm.setStyleSheet("border: none; background: transparent; padding: 0; min-height: 0;")
-            rm.clicked.connect(lambda _c, item=b: self.state.toggle_staged_booth_ref(item))
-            cl.addWidget(rm)
-            self._attached_lay.addWidget(chip)
+        for items, prefix, toggle, bg in (
+            (res, "素材", self.state.toggle_staged_resource, COLORS["raised"]),
+            (refs, "BOOTH", self.state.toggle_staged_booth_ref, COLORS["accent_bg"]),
+        ):
+            for item in items:
+                chip = QFrame()
+                chip.setObjectName("AttachedChip")
+                chip.setStyleSheet(f"QFrame#AttachedChip {{background:{bg};border:1px solid {COLORS['line']};border-radius:10px;}}")
+                cl = QHBoxLayout(chip)
+                cl.setContentsMargins(8, 2, 5, 2)
+                cl.setSpacing(5)
+                name = f"{prefix} · {item.get('name', '')}"
+                label = QLabel()
+                label.setTextFormat(Qt.PlainText)
+                label.setText(label.fontMetrics().elidedText(name, Qt.ElideRight, 280))
+                label.setToolTip(name)
+                cl.addWidget(label)
+                rm = QPushButton("×")
+                rm.setAccessibleName("移除 " + name)
+                rm.setFixedSize(18, 18)
+                rm.setStyleSheet("border:none;background:transparent;padding:0;min-height:0;")
+                rm.clicked.connect(lambda _, value=item, action=toggle: action(value))
+                cl.addWidget(rm)
+                self._attached_lay.addWidget(chip)
         self._attached_lay.addStretch(1)
 
     def _render_state(self, data: dict) -> None:
@@ -706,7 +724,7 @@ class WorkbenchView(QWidget):
         sel_id = self._selected_shot.get("id") if self._selected_shot else None
         for shot in shots:
             btn = QPushButton()
-            btn.setFixedSize(98, 62)
+            btn.setFixedSize(86, 50)
             btn.setToolTip(f"{shot.get('name', '')} ({KIND_LABELS.get(shot.get('kind', ''), shot.get('kind', ''))})")
             active = shot.get("id") == sel_id
             border = f"2px solid {COLORS['accent']}" if active else f"1px solid {COLORS['line']}"
@@ -716,7 +734,7 @@ class WorkbenchView(QWidget):
             )
             pm = QPixmap(str(shot.get("path") or ""))
             if not pm.isNull():
-                scaled = pm.scaled(90, 54, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                scaled = pm.scaled(78, 42, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
                 btn.setIcon(scaled)
                 btn.setIconSize(scaled.size())
             else:

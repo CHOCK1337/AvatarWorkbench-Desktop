@@ -129,13 +129,14 @@ class AuthoringView(QWidget):
             ("review", "待人工复核部件", COLORS["warn"]),
             ("physics", "物理已重绑 / 引用", COLORS["cool"]),
             ("menu", "菜单校验", COLORS["ok"]),
-            ("fc", "Finish Check", COLORS["ok"]),
+            ("fc", "最终检查", COLORS["ok"]),
         ]
         for idx, (key, label, accent_c) in enumerate(kpi_specs):
             c = QFrame()
             c.setObjectName(f"KpiCard{idx}")
             c.setStyleSheet(
                 f"QFrame#KpiCard{idx} {{ background: {COLORS['raised']}; border: 1px solid {COLORS['line']}; "
+                f"border-top: 4px solid {accent_c}; "
                 f"border-radius: 10px; }}"
             )
             cl = QVBoxLayout(c)

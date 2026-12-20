@@ -278,6 +278,8 @@ def is_allowed_external_url(url: str) -> bool:
     host = (parsed.hostname or "").lower()
     if host == "booth.pm" or host.endswith(".booth.pm"):
         return True
+    if parsed.geturl() == "https://loliice.github.io/booth-daily/":
+        return True
     if host == "github.com" and (parsed.path.startswith("/CHOCK1337/") or
                                  parsed.path.rstrip("/") == "/Loliice/booth-daily"):
         return True

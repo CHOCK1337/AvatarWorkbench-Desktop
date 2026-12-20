@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from qt_app.icons import get_icon
+from qt_app.widgets.print_art import Paper, StudioBar, Stripes, Wordmark, INK
 from qt_app.views.view_daily import DailyView
 from qt_app.studio import motion, transition, Pattern, welcome
 from PySide6.QtCore import QSettings
@@ -74,18 +75,20 @@ class MainWindow(QMainWindow):
         if icon_path and icon_path.is_file():
             self.setWindowIcon(QIcon(str(icon_path)))
 
-        central = QWidget(self)
+        central = Paper(self)
         central.setObjectName("CentralRoot")
         self.setCentralWidget(central)
-        root_layout = QHBoxLayout(central)
+        root_layout = QVBoxLayout(central)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        root_layout.addWidget(self._build_nav_rail())
-        body = QVBoxLayout()
-        body.setContentsMargins(24,0,24,24)
-        body.setSpacing(0)
-        body.addWidget(self._build_topbar(icon_path))
+        self._bar = self._build_topbar()
+        self._nav = self._build_navigation()
+        root_layout.addWidget(self._bar)
+        root_layout.addWidget(self._nav)
+        root_layout.addWidget(Stripes())
+        self._body = QVBoxLayout()
+        self._body.setContentsMargins(24, 20, 24, 20)
 
         self.stack = QStackedWidget(central)
         self._views["home"] = welcome(state,self._on_browse_project)
@@ -97,8 +100,8 @@ class MainWindow(QMainWindow):
         self._views["projects"] = ProjectsView(state, self.stack)
         for key, _, _ in NAV_ITEMS:
             self.stack.addWidget(self._views[key])
-        body.addWidget(self.stack, 1)
-        root_layout.addLayout(body, 1)
+        self._body.addWidget(self.stack, 1)
+        root_layout.addLayout(self._body, 1)
 
         self._build_status_bar()
 
@@ -131,17 +134,15 @@ class MainWindow(QMainWindow):
                 if settings.get("auto_check_on_startup", True):
                     QTimer.singleShot(1500, self._run_background_update_check)
 
-    def _build_topbar(self,icon_path):
-        bar = QFrame()
+    def _build_topbar(self):
+        bar = StudioBar()
         bar.setObjectName("TopBar")
-        bar.setFixedHeight(80)
+        bar.setFixedHeight(78)
         row = QHBoxLayout(bar)
-        row.setContentsMargins(0,0,0,0)
-        row.setSpacing(12)
-        self.heading=QLabel()
-        self.heading.setProperty("role","display")
-        row.addWidget(self.heading)
-        row.addStretch()
+        row.setContentsMargins(22, 0, 24, 0)
+        row.setSpacing(10)
+        row.addWidget(Wordmark(), 2)
+        row.addStretch(1)
         self.project_combo=QComboBox()
         self.project_combo.setMinimumWidth(130)
         self.project_combo.setMaximumWidth(220)
@@ -158,7 +159,7 @@ class MainWindow(QMainWindow):
         self.staging_btn.setIcon(get_icon("package",COLORS["muted"],18))
         self.staging_btn.setIconSize(QSize(18,18))
         self.staging_btn.setCursor(Qt.PointingHandCursor)
-        self.staging_btn.setProperty("variant","ghost")
+        self.staging_btn.setObjectName("StagedItems")
         self.staging_btn.clicked.connect(lambda:self.switch_tab("workbench"))
         row.addWidget(self.staging_btn)
         self.update_btn=QPushButton("  检查更新")
@@ -172,41 +173,21 @@ class MainWindow(QMainWindow):
         row.addWidget(self.update_btn)
         return bar
 
-    def _build_nav_rail(self):
-        rail=QFrame()
-        self._rail = rail
-        rail.setObjectName("NavRail")
-        rail.setFixedWidth(204)
-        col=QVBoxLayout(rail)
-        col.setContentsMargins(16,24,16,24)
+    def _build_navigation(self):
+        nav = QFrame()
+        nav.setObjectName("Navigation")
+        nav.setFixedHeight(54)
+        col = QHBoxLayout(nav)
+        col.setContentsMargins(20, 0, 24, 0)
         col.setSpacing(6)
-        brand=QHBoxLayout()
-        brand.setContentsMargins(6,0,0,0)
-        brand.setSpacing(10)
-        mark=QLabel()
-        mark.setPixmap(get_icon("mark",COLORS["fill"],40).pixmap(40,40))
-        name=QLabel("Avatar\nWorkbench")
-        name.setStyleSheet("font-family:'Segoe UI';font-size:17px;font-weight:700;")
-        brand.addWidget(mark)
-        self._wide_only = [name]
-        brand.addWidget(name)
-        brand.addStretch()
-        col.addLayout(brand)
         self._nav_group=QButtonGroup(self)
         self._nav_group.setExclusive(True)
         for key,name,icon in NAV_ITEMS:
-            if key in ("home","library"):
-                col.addSpacing(20)
-                group=QLabel("工作区" if key=="home" else "素材与发现")
-                group.setContentsMargins(14,0,0,6)
-                group.setProperty("role","section")
-                self._wide_only.append(group)
-                col.addWidget(group)
-            btn=QPushButton("   "+name)
+            btn = QPushButton("  " + name)
             btn.setToolTip(name)
             btn.setAccessibleName(name)
             btn.setCheckable(True)
-            btn.setFixedHeight(44)
+            btn.setFixedHeight(34)
             btn.setProperty("nav","true")
             btn.setCursor(Qt.PointingHandCursor)
             btn.setIconSize(QSize(20,20))
@@ -217,7 +198,7 @@ class MainWindow(QMainWindow):
             col.addWidget(btn)
         col.addStretch()
         movement=QCheckBox("界面动效")
-        movement.setStyleSheet("padding-left:14px;")
+        movement.setCursor(Qt.PointingHandCursor)
         movement.setChecked(motion())
         def toggle(enabled):
             QSettings("AvatarWorkbench","Studio").setValue("motion",enabled)
@@ -231,26 +212,28 @@ class MainWindow(QMainWindow):
         movement.setToolTip("界面动效")
         movement.setAccessibleName("界面动效")
         col.addWidget(movement)
-        col.addSpacing(12)
-        label=QLabel(f"Desktop   {self.state.app_version}")
-        label.setContentsMargins(14,0,0,0)
-        label.setStyleSheet("font: 12px 'Segoe UI'; color:#82828e;")
-        self._wide_only.append(label)
-        col.addWidget(label)
-        return rail
+        self._version = QLabel(f"v{self.state.app_version}")
+        self._version.setStyleSheet("font: 12px 'Segoe UI';color:#edd1c7;padding-left:10px;")
+        col.addWidget(self._version)
+        return nav
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         compact = event.size().width() < 1180
-        if getattr(self, "_compact", None) == compact:
+        short = event.size().height() < 760
+        if getattr(self, "_layout_mode", None) == (compact, short):
             return
-        self._compact = compact
-        self._rail.setFixedWidth(84 if compact else 204)
-        for item in self._wide_only:
-            item.setVisible(not compact)
+        self._layout_mode = (compact, short)
+        self._version.setVisible(not compact)
+        self._nav.setStyleSheet('QPushButton[nav="true"] { font-size:13px; padding:0 6px; }' if compact else "")
+        self.project_combo.setMaximumWidth(156 if compact else 220)
+        self._bar.setFixedHeight(58 if short else 78)
+        self._nav.setFixedHeight(44 if short else 54)
+        margin = 12 if short else 20
+        self._body.setContentsMargins(16 if compact else 24, margin, 16 if compact else 24, margin)
         for button in self._nav_buttons.values():
-            button.setText("" if compact else "   " + button.accessibleName())
-        self._motion_toggle.setText("" if compact else "界面动效")
+            button.setText(("" if compact else "  ") + button.accessibleName())
+            button.setIconSize(QSize(16, 16) if compact else QSize(19, 19))
 
     def _build_status_bar(self):
         self.status_label = QLabel(self)
@@ -267,10 +250,10 @@ class MainWindow(QMainWindow):
         for key, btn in self._nav_buttons.items():
             active = key == tab_key
             btn.setChecked(active)
-            color = COLORS["accent"] if active else COLORS["muted"]
+            color = INK if active else "#fff8ef"
             btn.setIcon(get_icon(self._nav_icon_names[key], color, 20))
             if active:
-                self.heading.setText(btn.accessibleName())
+                self.stack.setAccessibleName(btn.accessibleName())
         widget = self._views[tab_key]
         transition(self.stack, widget)
         if hasattr(widget, "on_activated"):
@@ -419,6 +402,9 @@ class MainWindow(QMainWindow):
             self.host_pill.setText(f"{host_label}")
         self.unity_pill.style().unpolish(self.unity_pill)
         self.unity_pill.style().polish(self.unity_pill)
+        self.unity_pill.setAlignment(Qt.AlignCenter)
+        self.unity_pill.setFixedHeight(24)
+        self.unity_pill.setFixedWidth(self.unity_pill.fontMetrics().horizontalAdvance(self.unity_pill.text()) + 22)
 
     def _update_staging_badge(self, resources: list, booth_refs: list) -> None:
         total = len(resources) + len(booth_refs)
@@ -432,7 +418,7 @@ class MainWindow(QMainWindow):
             "info": COLORS["accent_text"],
         }
         col = color_map.get(level, COLORS["text"])
-        self.status_label.setStyleSheet("background:#282634;color:#ffffff;padding:12px 20px;border-radius:10px;font-size:14px;")
+        self.status_label.setStyleSheet("background:#302126;color:#ffffff;padding:12px 20px;border-radius:10px;font-size:14px;")
         self.status_label.setText(msg)
         self.status_label.adjustSize()
         self.status_label.move((self.width()-self.status_label.width())//2,

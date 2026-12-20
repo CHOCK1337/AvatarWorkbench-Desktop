@@ -1,4 +1,4 @@
-"""Offscreen Qt6 unit tests for native PySide6 widgets and all 5 studio views."""
+"""Offscreen Qt6 unit tests for native PySide6 widgets and the desktop studio views."""
 from __future__ import annotations
 
 import json
@@ -140,14 +140,31 @@ class QtViewsTest(unittest.TestCase):
         self.assertFalse(landing.photo.isNull())
         self.assertEqual(landing.head.text(), self.proj.name)
         self.assertLess(w.unity_pill.height(), 40)
-        w.resize(1040, 662)
+        w.resize(980, 620)
         _pump(80)
         self.assertEqual(w._nav_buttons["projects"].accessibleName(), "工程管理")
-        self.assertFalse(w._nav_buttons["projects"].text())
+        self.assertEqual(w._nav_buttons["projects"].text().strip(), "工程管理")
+        for button in w._nav_buttons.values():
+            self.assertTrue(button.isVisible())
+            self.assertGreaterEqual(button.width(), button.sizeHint().width())
+            self.assertTrue(w._nav.rect().contains(button.geometry()))
         landing.launch.click()
-        self.assertEqual(w.heading.text(), "改模工作台")
+        self.assertEqual(w.stack.accessibleName(), "改模工作台")
         _pump(80)
         self.assertTrue(all(b.width() == 22 for b in w._views["workbench"]._color_buttons.values()))
+        stage = w._views["workbench"]
+        for i in range(8):
+            self.state.toggle_staged_booth_ref({"id": str(i), "name": "衣装" * 40 + str(i), "url": f"https://booth.pm/ja/items/{i}"})
+        _pump(80)
+        self.assertEqual(stage._attached_lay.count(), 9)
+        self.assertGreater(stage._attached_scroll.horizontalScrollBar().maximum(), 0)
+        self.assertTrue(stage._filmstrip.isHidden())
+        canvas_height = stage.annotator.height()
+        stage._show_strip.click()
+        _pump(70)
+        self.assertTrue(stage._filmstrip.isVisible())
+        self.assertLess(stage.annotator.height(), canvas_height)
+        self.assertLess(stage.annotator.geometry().bottom(), stage._filmstrip.y())
         w.resize(1280, 720)
         _pump(80)
         self.assertEqual(w._nav_buttons["projects"].text().strip(), "工程管理")
@@ -163,6 +180,46 @@ class QtViewsTest(unittest.TestCase):
         self.assertFalse(project._op_buttons["rb_apply"].isVisible())
         project.more_options.click()
         self.assertFalse(project._dsh_row.isVisible())
+
+    def test_gallery_switch_images_issues_and_staging(self):
+        from qt_app.views.view_daily import DailyView
+        from PySide6.QtGui import QPixmap
+        view = DailyView(self.state)
+        self.addCleanup(view.close)
+        row = dict(id="1", name="Coat", zh="上衣", group="free", category="衣装",
+                   shop="test", price="0 JPY", image="one", images=["one", "two"],
+                   url="https://test.booth.pm/items/1", tags=[dict(name="星", zh="星星")])
+        view.report = dict(day="2026-12-20", items=[dict(row, id=str(i+1)) for i in range(13)])
+        view.archive(["2026-12-19", "2026-12-18"])
+        self.assertEqual(view.dates.count(), 3)
+        for url, color in (("one", "red"), ("two", "blue")):
+            pix = QPixmap(30, 30)
+            pix.fill(QColor(color))
+            view.photos[url] = pix
+        view.resize(1150, 800)
+        view.show()
+        view.select("free")
+        _pump(180)
+        self.assertEqual(view.current_columns, 4)
+        self.assertEqual(len(view.cards), 12)
+        first = view.cards[0]
+        first.thumbs[1].click()
+        self.assertEqual(first.photo.pic.toImage().pixelColor(10, 10), QColor("blue"))
+        first.pick.click()
+        self.assertEqual(self.state.staged_booth_refs[0]["name"], "Coat")
+        view.next.click()
+        self.assertEqual(len(view.cards), 1)
+        view.prev.click()
+        self.assertTrue(view.cards[0].pick.isChecked())
+        view.translate.click()
+        self.assertEqual(view.cards[0].title, "Coat")
+        view.search.setText("星星")
+        view.resize(860, 600)
+        _pump(130)
+        self.assertEqual(view.current_columns, 3)
+        self.assertTrue(view.cards[0].pick.isChecked())
+        view.search.setText("no_such_item")
+        self.assertFalse(view.buttons)
 
     def test_annotator_draw_and_export_png(self) -> None:
         w = ScreenshotAnnotatorWidget()

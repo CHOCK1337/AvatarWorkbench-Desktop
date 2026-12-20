@@ -82,6 +82,30 @@ class Integration(unittest.TestCase):
         self.assertTrue(paths.is_allowed_external_url(daily.SOURCE))
         self.assertFalse(paths.is_allowed_external_url(daily.SOURCE+"-other"))
 
+    def test_daily_gallery_variants_and_tags(self):
+        html = """<title>2026-12-20</title><section id="hot">
+        <a class="card" href="https://shop.booth.pm/items/51" data-shop="https://shop.booth.pm/">
+        <img class="hero-img" data-src="https://booth.pximg.net/one.jpg"
+             data-fb="https://booth.pximg.net/c/300x300_a2_g5/one.jpg">
+        <span class="thumb" data-src="https://booth.pximg.net/one.jpg"></span>
+        <span class="thumb" data-src="https://booth.pximg.net/two.jpg"></span>
+        <span class="thumb" data-src="https://booth.pximg.net.invalid/three.jpg"></span>
+        <span class="badge rank">#7</span><span class="badge cat" data-zh="服装">衣装</span>
+        <span class="badge tag" data-zh="星星">星</span><span class="badge day">12-19 发布</span>
+        <span class="badge warn">部分免费</span><div class="name" title="变体详情">Coat</div>
+        <span class="cny">约 4 元</span><span class="jpy">100 JPY</span></a></section>"""
+        row = daily.parse_daily(html.encode())["items"][0]
+        self.assertEqual(row["images"], ["https://booth.pximg.net/c/300x300_a2_g5/" + x
+                                       for x in ("one.jpg", "two.jpg")])
+        self.assertEqual((row["name"], row["category"], row["variant"]), ("Coat", "衣装", "部分免费"))
+        self.assertEqual((row["rank"], row["cny"], row["published"]), ("#7", "约 4 元", "12-19 发布"))
+        for token in ("衣装", "服装", "星星", "COAT", "51"):
+            self.assertTrue(daily.matches(row, token))
+        self.assertTrue(paths.is_allowed_external_url(daily.SITE))
+        self.assertFalse(paths.is_allowed_external_url(daily.SITE + "elsewhere"))
+        with patch.object(daily, "fetch", side_effect=[OSError("transient"), b"ok"]):
+            self.assertEqual(daily.thumbnail(row["image"]), b"ok")
+
     def test_feed_filters_plugins_draft_preview_and_validates_tag(self):
         doc = [{"tag_name":"codex-v9.9.9"}, {"tag_name":"desktop-v2026.12.24", "draft":True},
                {"tag_name":"desktop-v2026.12.23","prerelease":True},

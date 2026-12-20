@@ -51,12 +51,12 @@ SORTS = [
 QUICK_BASES = ["Shinano", "Manuka", "Selestia", "Moe", "Chocolat", "Kipfel", "Milltina"]
 
 SHOWCASE_PRESETS = [
-    ("Shinano 3D衣装", "人气热榜 · 一键直搜对应服装", "Shinano", "3D衣装", "popularity", 0, "booth", COLORS["accent"]),
-    ("Manuka 发型", "最新上架 · 短发 / 编发 / 双马尾", "Manuka", "3D髪型", "new", 0, "sparkles", COLORS["cool"]),
-    ("免费 VRChat 配饰", "¥0 零元好物 · 眼镜 / 发饰 / 挂件", "VRChat", "3D装飾品", "liked", 0, "check", COLORS["ok"]),
-    ("Selestia 制服/连衣裙", "热门穿搭 · 学院风与日常私服", "Selestia ワンピース", "3D衣装", "popularity", 0, "package", "#c9a4e6"),
-    ("头部配饰", "发夹、帽子与头饰", "ヘアアクセサリー", "3D装飾品", "liked", 0, "booth", COLORS["accent"]),
-    ("3D鞋靴 / 装饰品", "精细搭配 · 长靴 / 运动鞋 / 丝带", "靴", "3D靴", "liked", 0, "cube", COLORS["warn"]),
+    ("Shinano 3D衣装", "人气热榜 · 一键直搜对应服装", "Shinano", "3D衣装", "popularity", 0, "booth", "#ffe8de"),
+    ("Manuka 发型", "最新上架 · 短发 / 编发 / 双马尾", "Manuka", "3D髪型", "new", 0, "sparkles", "#efe6ff"),
+    ("免费 VRChat 配饰", "¥0 零元好物 · 眼镜 / 发饰 / 挂件", "VRChat", "3D装飾品", "liked", 0, "check", "#e1f6ed"),
+    ("Selestia 制服/连衣裙", "热门穿搭 · 学院风与日常私服", "Selestia ワンピース", "3D衣装", "popularity", 0, "package", "#fff1c4"),
+    ("头部配饰", "发夹、帽子与头饰", "ヘアアクセサリー", "3D装飾品", "liked", 0, "booth", "#ffe0e6"),
+    ("3D鞋靴 / 装饰品", "精细搭配 · 长靴 / 运动鞋 / 丝带", "靴", "3D靴", "liked", 0, "cube", "#e6f0ff"),
 ]
 
 
@@ -89,10 +89,7 @@ class BoothView(QWidget):
         # Elevated Search Hero Bar
         hero = QFrame()
         hero.setObjectName("BoothHero")
-        hero.setStyleSheet(
-            f"QFrame#BoothHero {{ background: {COLORS['panel']}; border: 1px solid {COLORS['edge']}; "
-            f"border-radius: 16px; }}"
-        )
+        hero.setProperty("panel", "true")
         hl = QVBoxLayout(hero)
         hl.setContentsMargins(14, 12, 14, 11)
         hl.setSpacing(8)
@@ -278,15 +275,17 @@ class BoothView(QWidget):
         _clear_layout(self._grid_lay)
         wrap = QWidget()
         wl = QVBoxLayout(wrap)
-        wl.setContentsMargins(24, 24, 24, 18)
-        wl.setSpacing(14)
+        wl.setContentsMargins(12, 12, 12, 12)
+        wl.setSpacing(12)
         wl.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
 
         # Illustrated hero intro
         em = QLabel()
-        em.setPixmap(get_icon("booth", COLORS["accent"], 48).pixmap(48, 48))
+        em.setPixmap(get_icon("booth", COLORS["text"], 34).pixmap(34, 34))
         em.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        wl.addWidget(em)
+        em.setStyleSheet("background:#ffaf9c;border:2px solid #302126;border-radius:24px;")
+        em.setFixedSize(52, 50)
+        wl.addWidget(em, 0, Qt.AlignHCenter)
 
         t = QLabel("为你的角色找衣装")
         t.setStyleSheet(f"font-size: 20px; font-weight: 700; color: {COLORS['text']};")
@@ -304,23 +303,23 @@ class BoothView(QWidget):
         # Preset showcase grid
         pgrid = QGridLayout()
         pgrid.setSpacing(12)
-        for idx, (title, desc, q, cat, sort_id, max_p, ic_name, accent) in enumerate(SHOWCASE_PRESETS):
+        for idx, (title, desc, q, cat, sort_id, max_p, ic_name, tint) in enumerate(SHOWCASE_PRESETS):
             card = QFrame()
             card.setObjectName("PresetCard")
-            card.setMinimumWidth(220)
-            card.setMinimumHeight(92)
+            card.setMinimumWidth(246)
+            card.setMinimumHeight(90)
             card.setCursor(Qt.CursorShape.PointingHandCursor)
             card.setStyleSheet(
-                f"QFrame#PresetCard {{ background: {COLORS['raised']}; border: 1px solid {COLORS['line']}; "
-                f"border-radius: 12px; }}"
-                f"QFrame#PresetCard:hover {{ background: {COLORS['elevated']}; border: 1px solid {accent}; }}"
+                f"QFrame#PresetCard {{ background: {tint}; border: 2px solid #302126; "
+                "border-right-width:4px;border-bottom-width:4px;border-radius:13px; }"
+                "QFrame#PresetCard:hover {background:#fff9e2;border-color:#c82b43;}"
             )
             cl = QVBoxLayout(card)
             cl.setContentsMargins(14, 12, 14, 12)
             cl.setSpacing(5)
             top = QHBoxLayout()
             ic = QLabel()
-            ic.setPixmap(get_icon(ic_name, accent, 18).pixmap(18, 18))
+            ic.setPixmap(get_icon(ic_name, COLORS["text"], 21).pixmap(21, 21))
             ic.setStyleSheet("border: none; background: transparent;")
             top.addWidget(ic)
             tl = QLabel(title)

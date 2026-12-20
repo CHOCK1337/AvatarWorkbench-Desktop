@@ -283,7 +283,7 @@ class ProjectsView(QWidget):
             card.setProperty("card", "true")
             bg = COLORS["accent_bg"] if is_act else COLORS["raised"]
             hover = COLORS["accent_bg_hover"] if is_act else COLORS["elevated"]
-            card.setStyleSheet(f"QFrame#ProjectCard {{ background:{bg}; border-radius:12px; }}"
+            card.setStyleSheet(f"QFrame#ProjectCard {{ background:{bg}; border:2px solid {COLORS['text'] if is_act else COLORS['line']}; border-radius:12px; }}"
                                f"QFrame#ProjectCard:hover {{ background:{hover}; }}")
             card.setCursor(Qt.CursorShape.PointingHandCursor)
 

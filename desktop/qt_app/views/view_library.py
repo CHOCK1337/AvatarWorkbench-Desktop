@@ -234,7 +234,7 @@ class LibraryView(QWidget):
         p_empty = QFrame()
         p_empty.setObjectName("PreviewEmpty")
         p_empty.setStyleSheet(
-            f"QFrame#PreviewEmpty {{ background: #f8f8fb; border: 0 solid {COLORS['edge']}; border-radius: 10px; }}"
+            f"QFrame#PreviewEmpty {{ background: #fff7f0; border: 0 solid {COLORS['edge']}; border-radius: 10px; }}"
         )
         pe = QVBoxLayout(p_empty)
         pe.setAlignment(Qt.AlignmentFlag.AlignCenter)
