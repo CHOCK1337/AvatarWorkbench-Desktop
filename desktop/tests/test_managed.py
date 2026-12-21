@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "desktop"))
 
 from PySide6.QtCore import QEventLoop, QTimer, QProcess
 from PySide6.QtWidgets import QApplication, QPushButton
+from shiboken6 import isValid
 from qt_app.state import AppState
 from qt_app.views.view_workbench import WorkbenchView
 from qt_app.widgets.quick_start import QuickStartDialog
@@ -33,9 +34,20 @@ def reply(num, result):
     send(id=num, result=result)
 assert sys.argv[1:] == ["acp","--stdio"]
 assert receive()["method"] == "initialize"
-reply(1, {"protocolVersion": 1})
+reply(1, {"protocolVersion": 1, "agentCapabilities":{"loadSession":True}})
 new = receive()
-assert new["method"] == "session/new"
+if Path("prior").exists():
+    assert new["method"] == "session/load" and new["params"]["sessionId"] == "s"
+    if Path("boot-failure").exists() and not Path("retried").exists():
+        Path("retried").touch()
+        send(id=2,error={"code":-32603,"message":"failed to bind local listener"})
+        sys.exit(0)
+    send(method="session/update",params={"sessionId":"s","update":{"sessionUpdate":"user_message_chunk",
+         "content":{"type":"text","text":Path("prior").read_text(encoding="utf8")}}})
+    send(method="session/update",params={"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk",
+         "content":{"type":"text","text":"stale response"}}})
+else:
+    assert new["method"] == "session/new"
 assert Path(new["params"]["cwd"]) == Path.cwd()
 assert [s["name"] for s in new["params"]["mcpServers"]] == ["awb_workbench", "awb_unity"]
 mode = Path("mode").read_text()
@@ -45,6 +57,9 @@ if mode != "default":
     reply(3, {})
 turn = receive()
 assert turn["method"] == "session/prompt" and "private note" not in str(turn)
+if Path("prior").exists():
+    assert "中断位置" in turn["params"]["prompt"][0]["text"]
+Path("prior").write_text(turn["params"]["prompt"][0]["text"], encoding="utf8")
 choices=[{"kind":"allow_always","optionId":"forever"},{"kind":"reject_once","optionId":"no"},
          {"kind":"allow_once","optionId":"ok"}]
 def ask(num,call):
@@ -54,6 +69,13 @@ def ask(num,call):
     return response["result"]["outcome"]
 call = {"toolCallId":"one","kind":"read","name":"view_file","rawInput":{"AbsolutePath":str(Path("asset.zip").resolve())}}
 assert ask(51,call)["optionId"] == "ok"
+if new["method"] == "session/load":
+    for n, server, tool in [(53,"awb_workbench_e6b5aa7b","workbench_status"),
+                            (54,"awb_unity_bcb14ed3","list_unity_instances")]:
+        send(method="session/update",params={"sessionId":"s","update":{"sessionUpdate":"tool_call",
+             "toolCallId":str(n),"name":"call_mcp_tool","kind":"execute","rawInput":{
+             "ServerName":server,"ToolName":tool,"Arguments":{}}}})
+        assert ask(n,{"toolCallId":str(n)})["optionId"] == "ok"
 decision = ask(52,{"toolCallId":"two","kind":"execute","title":"Read: asset.zip","rawInput":{"command":"echo test"}})
 Path("decision.json").write_text(json.dumps(decision))
 if decision["outcome"] == "cancelled":
@@ -108,9 +130,9 @@ class ManagedTest(unittest.TestCase):
         with patch.object(policy, "prepare", return_value=fake):
             self.state.start_managed(self.p, self.entry)
         job = self.state.managed(self.p)
-        self.addCleanup(job.shutdown)
+        self.addCleanup(lambda: job.shutdown() if isValid(job) else None)
         self.until(lambda: 52 in job.pending)
-        self.assertEqual(job.allowed, 1)
+        self.assertEqual(job.allowed, 3 if job.resume_id else 1)
         self.assertEqual(job.mode, mode)
         return job
 
@@ -126,6 +148,101 @@ class ManagedTest(unittest.TestCase):
         self.assertEqual(job.skipped, 1)
         self.assertEqual(job.answer, "需要选择")
         self.assertIn("未收到完成回执", job.status)
+
+    def test_reopen_after_interrupt_restores_same_task_and_rechecks_lease(self):
+        job = self.launch()
+        job.stop()
+        self.until(lambda: job.proc.state() == QProcess.NotRunning)
+        path = job.space / "feedback" / (job.fid+".json")
+        saved = paths.read_json_safe(path)
+        saved.update(status="processing_feedback", execution_started=True, reply="保留已导入的衣装")
+        paths.atomic_write_json(path, saved)
+        self.state = AppState(ROOT, default_project=str(self.p))
+        self.entry = wb.get_workbench_state(str(self.p), self.state.allowlist)["feedback"][0]
+        self.assertTrue(self.entry["has_session"])
+        with self.assertRaises(ValueError):
+            policy.quick_start.verify_request(self.p, "antigravity", self.entry)
+        wb.set_lease(str(self.p), "takeover")
+        with self.assertRaisesRegex(ValueError, "交回 AI"):
+            self.state.start_managed(self.p, self.entry)
+        wb.set_lease(str(self.p), "return_ai")
+        (self.p/"boot-failure").touch()
+        resumed = self.launch()
+        self.assertEqual(resumed.resume_id, "s")
+        self.assertTrue(resumed.retried_load)
+        self.assertNotIn("stale response", resumed.answer)
+        self.assertEqual(saved, paths.read_json_safe(path))
+        self.assertEqual(len(list(path.parent.glob("*.json"))), 1)
+
+    def test_wrong_history_blocks_without_new_session_or_prompt(self):
+        job = self.launch()
+        job.stop()
+        self.until(lambda: job.proc.state() == QProcess.NotRunning)
+        (self.p/"prior").write_text("different project and feedback")
+        fake = ([sys.executable, str(self.root/"peer.py")], [{"name":"awb_workbench"}, {"name":"awb_unity"}])
+        with patch.object(policy, "prepare", return_value=fake):
+            self.state.start_managed(self.p, self.entry)
+        restored = self.state.managed(self.p)
+        self.addCleanup(restored.shutdown)
+        self.until(lambda: not restored.running)
+        self.assertIn("未匹配", restored.status)
+        self.assertFalse(restored.sent)
+
+    def test_legacy_continue_uses_original_request_not_a_new_empty_row(self):
+        for text in ("后补说明", "继续"):
+            wb.create_feedback(str(self.p), self.state.allowlist, message=text, host="antigravity")
+        view = WorkbenchView(self.state)
+        self.addCleanup(view.close)
+        view._data = wb.get_workbench_state(str(self.p), self.state.allowlist)
+        view._host_combo.setCurrentIndex(view._host_combo.findData("antigravity"))
+        view._msg_edit.setPlainText("继续")
+        with patch.object(view, "_start_run", return_value=True) as start:
+            view._send_feedback()
+        self.assertEqual(start.call_args.args[0]["id"], self.entry["id"])
+        self.assertEqual(len(wb.get_workbench_state(str(self.p), self.state.allowlist)["feedback"]), 3)
+        self.assertFalse(policy.resumable(dict(self.entry, status="addressed")))
+        self.assertFalse(policy.resumable(dict(self.entry, stale_relative_to_current=True)))
+        self.assertTrue(policy.resumable(dict(self.entry, status="waiting_user")))
+        another = dict(self.entry, id="a"*32)
+        self.assertEqual(len(policy.continuation_targets([self.entry,another])), 2)
+
+    def test_resume_refuses_changed_snapshot_or_source(self):
+        job = self.launch()
+        job.stop()
+        self.until(lambda: job.proc.state() == QProcess.NotRunning)
+        raw = paths.read_json_safe(job.space/"feedback"/(job.fid+".json"))
+        with self.assertRaisesRegex(ValueError, "不匹配"):
+            policy.previous_session(job.space, dict(raw, assembly={"changed":True}))
+        self.asset.write_bytes(b"replaced")
+        with self.assertRaisesRegex(ValueError, "素材已改变"):
+            self.state.start_managed(self.p, self.entry)
+
+    def test_1_6_1_structured_mcp_replay_and_path(self):
+        def query(server, method, **args):
+            return policy.routine_query({"name":"call_mcp_tool","kind":"execute","rawInput":{
+                "Arguments":args,"ServerName":server,"ToolName":method}}, self.p, "source")
+        self.assertTrue(query("awb_workbench_e6b5aa7b","workbench_status"))
+        self.assertTrue(query("awb_unity_bcb14ed3","list_unity_instances",comment="read"))
+        self.assertFalse(query("awb_workbench_e6b5aa7b","feedback_read",id="other"))
+        self.assertFalse(query("awb_workbench_e6b5aa7b","feedback_ack",id="source"))
+        self.assertFalse(query("awb_unity_bcb14ed3","execute_editor_command"))
+        self.assertFalse(query("awb_unity_spoof","list_unity_instances"))
+        self.assertTrue(policy.routine_read({"kind":"read","name":"read_file","rawInput":{
+            "Path":("/" if os.name=="nt" else "") + self.asset.as_posix()}},self.p,{self.asset}))
+
+    def test_cancel_during_editor_start_never_dispatches(self):
+        import threading
+        stopped = threading.Event()
+        def compiling(*args):
+            stopped.set()
+            return False
+        with patch.object(policy, "server_specs", return_value=[]), \
+             patch.object(policy.quick_start, "client", return_value=(["agy.exe"],True)), \
+             patch.object(policy.quick_start, "launch_unity") as launch, \
+             patch.object(policy.quick_start, "ready", side_effect=compiling):
+            with self.assertRaisesRegex(ValueError, "停止等待"):
+                policy.prepare(self.state.editions,self.p,self.entry,stopped)
+            launch.assert_called_once_with(self.p)
 
     def test_takeover_cancels_pending_and_never_allows_stale_click(self):
         job = self.launch("auto")

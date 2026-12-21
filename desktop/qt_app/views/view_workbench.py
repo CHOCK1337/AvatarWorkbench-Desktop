@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMessageBox,
     QPlainTextEdit,
@@ -502,6 +503,8 @@ class WorkbenchView(QWidget):
 
     def _update_monitor(self):
         job = self.state.managed()
+        if hasattr(self, "_resume"):
+            self._resume.setEnabled(not job or not job.running)
         self._monitor.setVisible(bool(job))
         if not job:
             return
@@ -557,7 +560,7 @@ class WorkbenchView(QWidget):
                 label.setText(f"核对具体操作后再授权 · {max(0, int(deadline - time.monotonic()))} 秒后跳过")
                 details = policy.permission_detail(call)
             else:
-                label.setText(f"本次允许 {job.allowed} 项 · 跳过 {job.skipped} 项 · 记录仅保留到本次工作台关闭或下次托管")
+                label.setText(f"本次允许 {job.allowed} 项 · 跳过 {job.skipped} 项 · 运行详情仅在本轮显示，原会话可从收件箱恢复")
                 details = "\n".join(job.log) + "\n\n" + job.answer
             if details != view.toPlainText():
                 view.setPlainText(details)
@@ -574,6 +577,29 @@ class WorkbenchView(QWidget):
             job.changed.disconnect(render)
             dialog.deleteLater()
 
+    @staticmethod
+    def _task_label(row):
+        files = row.get("selected_resources") or []
+        body = next((f.get("name") for f in files if f.get("category") == "素体"), None)
+        label = Path(body).stem if body else row["message"].strip().split("\n")[0]
+        return label[:18] + (f" · {len(files)} 份素材" if files else "")
+
+    def _pick_task(self):
+        choices = policy.continuation_targets(self._data.get("feedback", []))
+        if not choices:
+            self.state.notify("当前工程没有可继续的任务，请核对收件箱。", "warn")
+            return None
+        if len(choices) == 1:
+            return choices[0]
+        labels = [f"{self._task_label(r)} · {_fmt_time(r['created_at'])} · {r['id'][:7]}" for r in choices]
+        label, ok = QInputDialog.getItem(self, "继续改模", "选择要恢复的原任务", labels, 0, False)
+        return choices[labels.index(label)] if ok else None
+
+    def _continue_task(self):
+        target = self._pick_task()
+        if target:
+            return self._start_run(target)
+
     def _start_run(self, entry):
         project = self.state.active_project
         if not project:
@@ -581,13 +607,24 @@ class WorkbenchView(QWidget):
         if self.state.managed(project) and self.state.managed(project).running:
             self._show_run()
             return
-        if QMessageBox.question(self, "托管运行", f"将 {entry['id'][:7]} 发送到 {Path(project).name} 的 Antigravity。"
-                "请确认原窗口已停止处理此需求。\n\n允许工程内编辑，优先使用沙箱自动模式，"
-                "按需读取插件说明和所选素材。其他授权 90 秒后跳过。运行期间请保持工作台打开。",
-                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+        box = QMessageBox(self)
+        box.setWindowTitle("继续改模")
+        box.setTextFormat(Qt.PlainText)
+        box.setText(f"{self._task_label(entry)} · {entry['id'][:7]}\n{Path(project).name}")
+        restoring = entry.get("has_session")
+        message = ("将加载原会话并核对进度。" if restoring else "尚无可恢复的会话，将用原需求启动新会话。")
+        box.setInformativeText(message + "如 Unity 已关闭，会自动打开该工程。\n"
+            "请确保旧窗口已停止。发送后将使用 Antigravity 额度并允许工程内编辑，其他授权 90 秒后跳过。")
+        go = box.addButton("恢复原会话" if restoring else "启动并发送", QMessageBox.AcceptRole)
+        fresh = box.addButton("改用新会话", QMessageBox.ActionRole) if restoring else None
+        cancel = box.addButton("取消", QMessageBox.RejectRole)
+        box.setDefaultButton(cancel)
+        box.exec()
+        if box.clickedButton() is not go and (not fresh or box.clickedButton() is not fresh):
             return
         try:
-            self.state.start_managed(project, entry)
+            self.state.start_managed(project, entry, fresh=box.clickedButton() is fresh)
+            return True
         except (ValueError, OSError) as exc:
             self.state.notify(str(exc), "warn")
 
@@ -639,6 +676,12 @@ class WorkbenchView(QWidget):
         self._btn_export.clicked.connect(self._export_zip)
         hdr.addWidget(self._btn_export)
         lay.addLayout(hdr)
+        self._resume = QPushButton()
+        self._resume.setProperty("variant", "primary")
+        self._resume.setMinimumHeight(34)
+        self._resume.clicked.connect(self._continue_task)
+        self._resume.hide()
+        lay.addWidget(self._resume)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -864,6 +907,12 @@ class WorkbenchView(QWidget):
 
     def _rebuild_inbox(self, items: list[dict]) -> None:
         self._clear_layout(self._inbox_lay)
+        choices = policy.continuation_targets(items)
+        self._resume.setVisible(bool(choices) and "antigravity" in self.state.editions)
+        if choices:
+            self._resume.setText(f"继续 {self._task_label(choices[0])}" if len(choices) == 1
+                                 else f"选择要继续的任务（{len(choices)}）")
+            self._update_monitor()
         if not items:
             lbl = QLabel("收件箱为空\n在左侧圈选问题并填写修改说明后发送。")
             lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -873,9 +922,14 @@ class WorkbenchView(QWidget):
             self._inbox_lay.addStretch(1)
             return
 
-        for f in items:
+        for f in sorted(items, key=lambda r: not (r.get("has_session") and policy.resumable(r))):
             fid = str(f.get("id") or "")
             st_lbl, st_kind = STATUS_META.get(str(f.get("status") or ""), (str(f.get("status") or "未记录"), "muted"))
+            if f.get("status") == "waiting_antigravity":
+                if policy.continuation_note(f):
+                    st_lbl, st_kind = "历史指令 · 请用顶部继续", "muted"
+                elif f.get("has_session"):
+                    st_lbl, st_kind = "已关联原会话", "accent"
             stripe = COLORS["ok"] if st_kind == "ok" else (COLORS["warn"] if st_kind == "warn" else (COLORS["accent"] if st_kind == "accent" else COLORS["line_strong"]))
 
             card = QFrame()
@@ -904,6 +958,9 @@ class WorkbenchView(QWidget):
             msg.setWordWrap(True)
             msg.setStyleSheet(f"color: {COLORS['text']}; font-size: 13px; border: none; background: transparent;")
             cl.addWidget(msg)
+            if policy.continuation_note(f) and f.get("status") == "waiting_antigravity":
+                self._inbox_lay.addWidget(card)
+                continue
 
             if f.get("stale_relative_to_current"):
                 cl.addWidget(_make_pill("相对当前候选已过期", "warn"))
@@ -966,10 +1023,8 @@ class WorkbenchView(QWidget):
 
             act = QHBoxLayout()
             act.addStretch(1)
-            if (f.get("host") == "antigravity" and f.get("status") == "waiting_antigravity"
-                    and not f.get("execution_started") and not f.get("stale_relative_to_current")
-                    and "antigravity" in self.state.editions):
-                manage = QPushButton("托管运行")
+            if policy.resumable(f) and "antigravity" in self.state.editions:
+                manage = QPushButton("恢复会话" if f.get("has_session") else "托管运行")
                 manage.setProperty("compact", "true")
                 manage.clicked.connect(lambda _c, entry=f: self._start_run(entry))
                 act.addWidget(manage)
@@ -1096,6 +1151,11 @@ class WorkbenchView(QWidget):
         host = str(self._host_combo.currentData() or "codex")
         fit_mode = str(self._fit_combo.currentData() or "from_request")
         norm_rect, pix_rect = self.annotator.get_primary_rects()
+        if (host == "antigravity" and policy.is_continue(msg) and not norm_rect
+                and not self.state.staged_resources and not self.state.staged_booth_refs):
+            if self._continue_task():
+                self._msg_edit.clear()
+            return
         shot_path = self._selected_shot.get("path") if self._selected_shot else None
         png_bytes = self.annotator.export_annotated_png_bytes() if (norm_rect and self.annotator.has_image()) else None
         staged_res = list(self.state.staged_resources)
@@ -1155,6 +1215,11 @@ class WorkbenchView(QWidget):
         fb = self._data.get("feedback") or []
         if not fb:
             self.state.notify("暂无可交接的反馈记录", "warn")
+            return
+        if self._host_combo.currentData() == "antigravity" and policy.continuation_targets(fb):
+            task = self._pick_task()
+            if task:
+                self._copy_handoff(task["id"])
             return
         self._copy_handoff(str(fb[0].get("id") or ""))
 

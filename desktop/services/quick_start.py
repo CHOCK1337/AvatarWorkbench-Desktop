@@ -47,7 +47,7 @@ def check_available(project):
     if lease["user_editing"]:
         raise ValueError("你正在操作这个工程。请先在改模工作台点「交回 AI」。")
     if lease["consumer_active"]:
-        raise ValueError("已有 AI 会话接管此任务。请在原会话继续，或等它交回操作权。")
+        raise ValueError("已有 AI 持有操作权。若原会话已中断，请点「我来操作」，等待写入结束后点「交回 AI」再继续。")
 
 
 def _error(report):
@@ -191,7 +191,7 @@ def client(host, profile="desktop"):
     return next(([str(programs / name)] for name in fallback if (programs / name).is_file()), []), False
 
 
-def verify_request(project, host, entry):
+def verify_request(project, host, entry, *, resume=False):
     """Recheck the original envelope, including after connecting a slow client."""
     check_available(project)
     fid = entry["id"]
@@ -199,12 +199,15 @@ def verify_request(project, host, entry):
         raise ValueError("无法识别需求编号。")
     file = resolve_workbench_space(str(project)) / "feedback" / (fid + ".json")
     saved = read_json_safe(file, {})
-    if (saved.get("id") != fid or saved.get("host") != host or saved.get("execution_started")
+    if (saved.get("id") != fid or saved.get("host") != host
+            or (saved.get("execution_started") and not resume)
             or saved.get("status") != entry["status"] or saved.get("stale_relative_to_current")
             or Path(saved.get("project_path") or "").resolve() != Path(project).resolve()
             or saved.get("message") != entry["message"]
             or Path(saved.get("task_path") or "") != resolve_binding(str(project))
-            or saved.get("selected_resources") != entry["selected_resources"]):
+            or saved.get("selected_resources") != entry["selected_resources"]
+            or saved.get("selected_product_references", []) != entry.get("selected_product_references", [])
+            or saved.get("candidate") != entry.get("candidate") or saved.get("target") != entry.get("target")):
         raise ValueError("需求已变更或已被接收，请在改模工作台核对，避免重复发送。")
     for row in saved["selected_resources"]:
         meta = Path(row["path"]).stat()

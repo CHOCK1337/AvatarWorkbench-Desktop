@@ -70,11 +70,11 @@ class AppState(QObject):
         path = project or self.active_project
         return self._managed.get(normalize_path_key(str(path))) if path else None
 
-    def start_managed(self, project, entry):
+    def start_managed(self, project, entry, *, fresh=False):
         prev = self.managed(project)
         if prev and prev.running:
             raise ValueError("已有托管任务，请先查看原任务。")
-        job = ManagedRun(self, project, entry)
+        job = ManagedRun(self, project, entry, fresh=fresh)
         try:
             job.begin()
         except (ValueError, OSError):

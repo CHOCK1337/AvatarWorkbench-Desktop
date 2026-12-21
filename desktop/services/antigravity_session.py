@@ -1,11 +1,92 @@
 """Local routing and narrow, one-shot ACP permissions for a single frozen request."""
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
+import re
+import time
 
 from . import quick_start
-from .paths import get_storage_root, read_json_safe
+from .paths import (atomic_write_json, get_storage_root, is_unity_running, read_json_safe,
+                    resolve_binding, resolve_workbench_space, utc_now_iso)
+
+
+OPEN_STATUSES = {"waiting_antigravity", "seen", "accepted", "processing_feedback", "waiting_user"}
+
+
+def is_continue(message):
+    return message.strip().rstrip("。！!.").lower() in {"继续", "继续改模", "继续上次", "恢复上次", "resume"}
+
+
+def matches_route(text, project, fid):
+    return (f"确认工程 {project}，通过 feedback_read 读取 ID {fid} " in text)
+
+
+def continuation_note(row):
+    return (row.get("host") == "antigravity" and is_continue(row.get("message", ""))
+            and not row.get("selected_resources") and not row.get("image")
+            and not row.get("selected_product_references"))
+
+
+def resumable(row):
+    return (row.get("host") == "antigravity" and row.get("status") in OPEN_STATUSES
+            and not row.get("stale_relative_to_current") and not continuation_note(row))
+
+
+def continuation_targets(rows):
+    # A newer text-only addendum is not a replacement for the outfit task.
+    eligible = [row for row in rows if resumable(row)]
+    tasks = [row for row in eligible if row.get("selected_resources") or row.get("image")
+             or row.get("candidate") or row.get("has_session") or row.get("status") != "waiting_antigravity"]
+    return tasks or eligible
+
+
+def identity(row):
+    # Progress, lease owner and reply change during a turn. Frozen inputs must not.
+    fields = ("id", "host", "project_path", "task_path", "task_id", "task_revision", "candidate",
+              "target", "message", "fit_mode", "selected_resources", "selected_product_references",
+              "selected_source_references", "assembly", "image", "rect", "pixel_rect", "created_at")
+    data = json.dumps({k: row.get(k) for k in fields}, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(data.encode("utf8")).hexdigest()
+
+
+def checkpoint_path(space, fid):
+    if not re.fullmatch(r"[0-9a-f]{32}", fid):
+        raise ValueError("无效的任务编号")
+    return space / "managed" / (fid + ".json")
+
+
+def checkpoint(space, row, session, phase):
+    atomic_write_json(checkpoint_path(space, row["id"]), {
+        "format": "awb-acp-v1", "id": row["id"], "session": session, "identity": identity(row),
+        "phase": phase, "updated_at": utc_now_iso()})
+
+
+def previous_session(space, row):
+    path = checkpoint_path(space, row["id"])
+    if not path.exists():
+        return ""
+    saved = read_json_safe(path, {})
+    if (not isinstance(saved, dict) or saved.get("format") != "awb-acp-v1"
+            or saved.get("id") != row["id"] or saved.get("identity") != identity(row)
+            or not isinstance(saved.get("session"), str) or not saved["session"]):
+        raise ValueError("原会话与当前需求不匹配，已停止恢复。请核对素材和任务。")
+    return saved["session"]
+
+
+def verify(project, entry):
+    if not resumable(entry):
+        raise ValueError("请在收件箱选择尚未完成的原任务。")
+    row = quick_start.verify_request(project, "antigravity", entry, resume=True)
+    current = read_json_safe(resolve_binding(str(project)), {})
+    if row.get("task_id") and row["task_id"] != (current.get("task_id") or current.get("id")):
+        raise ValueError("工程已切换任务，请切回原任务再继续。")
+    if row.get("task_revision") is not None and row["task_revision"] != current.get("revision"):
+        raise ValueError("任务版本已有更新，请核对当前候选。")
+    if entry.get("request_identity") and entry["request_identity"] != identity(row):
+        raise ValueError("需求已更新，请刷新后重试。")
+    return row
 
 
 def server_specs(project, root):
@@ -34,29 +115,38 @@ def server_specs(project, root):
     return specs
 
 
-def prepare(editions, project, entry):
-    if entry.get("status") != "waiting_antigravity":
-        raise ValueError("只可启动尚未接收的 Antigravity 需求。")
+def prepare(editions, project, entry, cancelled=None):
     executable, direct = quick_start.client("antigravity")
     if not direct or not executable:
         raise ValueError("托管需要 agy CLI，请改用复制交接。")
-    quick_start.verify_request(project, "antigravity", entry)
+    verify(project, entry)
     servers = server_specs(project, editions["antigravity"]["path"])
-    if not quick_start.ready(editions, "antigravity", project):
-        raise ValueError("请先打开该工程，等 Unity 编译完成后重试。")
-    return executable, servers
+    if cancelled is not None and not is_unity_running(project) and not cancelled.is_set():
+        quick_start.launch_unity(project)
+    deadline = time.monotonic() + 480
+    while cancelled is None or not cancelled.is_set():
+        if quick_start.ready(editions, "antigravity", project):
+            verify(project, entry)
+            return executable, servers
+        if cancelled is None or time.monotonic() >= deadline:
+            raise ValueError("Unity 尚未就绪，请检查编译和连接后点继续。")
+        cancelled.wait(5)
+    raise ValueError("已停止等待 Unity")
 
 
-def prompt(project, fid):
+def prompt(project, fid, continuing=False):
     return quick_start.route_prompt(project, fid) + (
         " 本次为工作台托管的本地单次任务。只使用 awb_workbench 和 awb_unity 对应的工具。"
         "先 workbench_status 和 list_unity_instances 再核对绑定。缺少服务时立即报告，"
         "不要查找其他工程、安装插件或改动系统配置。用文件工具直接读工作台指向的技能，不用终端扫描目录。"
-        "先读需求再 seen。操作前 connect、busy，结束后 disconnect。只改副本，不上传、不进游戏。"
+        "重读原需求，首次读取才标记 seen。操作前 connect、busy，结束后 disconnect。只改副本，不上传、不进游戏。"
         "常规细节自行决定，不等输入。无法执行的操作不重复申请，不使用替代命令绕过拒绝。"
         "能独立完成的部分继续，缺少必要选择或权限时用 feedback_ack 写 waiting_user 和具体原因，"
         "交还操作权并结束本轮。收到人工接管时停止。"
-    )
+    ) + ((" 本次从中断位置继续。重新获取当前进程的 consumer_session，不沿用旧租约或授权。"
+          "按原 ID 重读需求、回执和素材清单，先检查 Unity 当前场景、已导入文件和候选，"
+          "保留手工修正，只做未完成步骤，禁止重复导入、重复创建或覆盖原有对象。"
+          "如之前已有进度，不要把状态重置为 seen。") if continuing else "")
 
 
 def routine_read(call, project, files):
@@ -66,10 +156,12 @@ def routine_read(call, project, files):
     raw = call.get("rawInput")
     if not isinstance(raw, dict):
         return False
-    keys = set(raw) & {"AbsolutePath", "path", "file_path"}
+    keys = set(raw) & {"AbsolutePath", "Path", "path", "file_path"}
     if len(keys) != 1 or set(raw) - keys - {"StartLine", "EndLine", "offset", "limit"}:
         return False
     name = raw[keys.pop()]
+    if isinstance(name, str) and re.match(r"^/[A-Za-z]:/", name):
+        name = name[1:]
     if not isinstance(name, str) or not Path(name).is_absolute():
         return False
     file = Path(name)
@@ -90,6 +182,13 @@ def routine_query(call, project, fid):
     name, args = call.get("name"), call.get("rawInput")
     if not isinstance(name, str) or not isinstance(args, dict):
         return False
+    if name == "call_mcp_tool":
+        if set(args) != {"ServerName", "ToolName", "Arguments"}:
+            return False
+        server = re.fullmatch(r"(awb_workbench|awb_unity)(?:_[a-f0-9]{8})?", str(args["ServerName"]))
+        if not server or not isinstance(args["Arguments"], dict):
+            return False
+        name, args = f"mcp__{server[1]}__{args['ToolName']}", args["Arguments"]
     for server, tool, expected in (
         ("awb_workbench", "workbench_status", {}),
         ("awb_workbench", "context_select", {"project": str(project)}),

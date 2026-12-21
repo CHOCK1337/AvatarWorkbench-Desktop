@@ -304,7 +304,12 @@ def get_workbench_state(project_path: str | None, allowlist: MediaAllowlist) -> 
         for fp in sorted(fb_dir.glob("*.json"), key=lambda x: x.stat().st_mtime, reverse=True):
             doc = read_json_safe(fp, None)
             if isinstance(doc, dict):
-                feedback_list.append(_normalize_feedback(doc, allowlist, delivery_map))
+                row = _normalize_feedback(doc, allowlist, delivery_map)
+                if row["host"] == "antigravity" and re.fullmatch("[0-9a-f]{32}", row["id"]):
+                    from .antigravity_session import checkpoint_path, identity
+                    row["has_session"] = checkpoint_path(space, row["id"]).is_file()
+                    row["request_identity"] = identity(doc)
+                feedback_list.append(row)
     feedback_list.sort(key=lambda x: x.get("created_at") or "", reverse=True)
 
     finish_check = read_json_safe(space / "finish-check.json", None) if space.is_dir() else None
