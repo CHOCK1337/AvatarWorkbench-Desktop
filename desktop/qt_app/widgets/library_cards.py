@@ -154,8 +154,12 @@ class Gallery(QListWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        width = self.viewport().width()
-        self.setGridSize(QSize(max(1, (width - 2) // max(1, width // 158)), 172))
+        # QListView may lay out icons at the narrower, scrollable width even
+        # while the bar is hidden. Keep the same columns in both states.
+        width = self.maximumViewportSize().width() - self.verticalScrollBar().sizeHint().width()
+        size = QSize(max(1, (width - 2) // max(1, width // 158)), 172)
+        if size != self.gridSize():
+            self.setGridSize(size)
         self._schedule.start(0)
 
     def _current_changed(self, idx):

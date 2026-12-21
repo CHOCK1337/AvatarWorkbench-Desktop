@@ -347,6 +347,35 @@ class QtViewsTest(unittest.TestCase):
         self.assertTrue(Path(pkg_item["thumbnail_path"]).is_file())
         self.assertIsNotNone(lib.viewer3d._mesh)
 
+    def test_library_avatar_grid_stops_reflowing_after_category_switch(self) -> None:
+        from PySide6.QtTest import QSignalSpy
+        from qt_app.widgets.library_cards import Gallery
+
+        grid = Gallery(self.state)
+        self.addCleanup(grid.close)
+        grid.resize(998, 427)  # At six columns two rows fit, three require scrolling.
+        grid.show()
+        rows = [dict(id=str(i), name=f"Asset{i}", bases=[], category="衣服",
+                     ext=".fbx", preview_kind="mesh") for i in range(48)]
+        grid.populate(rows, -1)
+        _pump(100)
+        bar = grid.verticalScrollBar()
+        self.assertTrue(bar.isVisible())
+        cell = grid.gridSize()
+        grid.populate([dict(row, category="素体") for row in rows[:12]], -1)
+        _pump(100)
+        changes = QSignalSpy(bar.rangeChanged)
+        _pump(150)
+        self.assertEqual(changes.count(), 0)
+        self.assertFalse(bar.isVisible())
+        self.assertEqual(grid.gridSize(), cell)
+        self.assertTrue(grid.viewport().rect().contains(grid.visualItemRect(grid.item(11))))
+        grid.resize(880, 427)
+        _pump(100)
+        self.assertTrue(bar.isVisible())
+        grid.scrollToBottom()
+        self.assertTrue(grid.viewport().rect().contains(grid.visualItemRect(grid.item(11))))
+
     def test_library_gallery_reflow_manual_cover_and_restore(self) -> None:
         from unittest.mock import patch
         from PySide6.QtCore import Qt

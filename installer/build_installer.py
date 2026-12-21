@@ -497,6 +497,7 @@ def write_update_manifest(output_dir: Path, record: dict, release_date: str) -> 
     exe_name = record["file"]
     notes = (
         f"## Avatar Workbench Desktop v{ver}\n\n"
+        "- 修复切换到素体等分类时滚动条反复显隐、卡片持续闪烁的问题。\n"
         "- 素材库随窗口自动调整列数，点选素材后展开预览，按 Esc 可收起。\n"
         "- 按本地商品编号、款名和目录匹配封面，排除常见 UV 贴图和操作教程。\n"
         "- 缺图时按需读取包内预览，也可以手动指定本地图片并恢复自动匹配。\n"
