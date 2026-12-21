@@ -26,6 +26,7 @@ class AppState(QObject):
     staging_changed = Signal(list, list)
     toast_requested = Signal(str, str)
     navigate_requested = Signal(str)
+    start_requested = Signal(bool)
     annotate_image_requested = Signal(str)
     update_status_changed = Signal(str, object)
     request_app_quit = Signal()
@@ -120,6 +121,8 @@ class AppState(QObject):
             "id": iid,
             "name": str(item.get("name") or ""),
             "kind": str(item.get("kind") or "other"),
+            "category": str(item.get("category") or "未分类"),
+            "bases": list(item.get("bases") or []),
             "path": str(item.get("path") or ""),
             "source_type": str(item.get("origin_source") or "local"),
             "state": "staged",

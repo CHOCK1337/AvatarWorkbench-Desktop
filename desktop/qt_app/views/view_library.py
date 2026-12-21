@@ -214,9 +214,14 @@ class LibraryView(QWidget):
         hdr.addWidget(self._total_pill, 0)
         hdr.addStretch(1)
 
+        self._start_edit = QPushButton("开始改模")
+        self._start_edit.setProperty("variant", "primary")
+        self._start_edit.clicked.connect(lambda: self.state.start_requested.emit(False))
+        self.state.staging_changed.connect(self._sync_start)
+        self._sync_start(self.state.staged_resources, self.state.staged_booth_refs)
+        hdr.addWidget(self._start_edit)
         self._scan = QPushButton("扫描目录")
-        self._scan.setIcon(get_icon("folder", COLORS["on_fill"], 13))
-        self._scan.setProperty("variant", "primary")
+        self._scan.setIcon(get_icon("folder", COLORS["muted"], 13))
         self._scan.clicked.connect(self._scan_folder)
         hdr.addWidget(self._scan)
         lay.addLayout(hdr)
@@ -265,6 +270,10 @@ class LibraryView(QWidget):
         footer.addWidget(self._next)
         lay.addLayout(footer)
         return panel
+
+    def _sync_start(self, files, refs):
+        count = len(files) + len(refs)
+        self._start_edit.setText(f"开始改模 · {count}" if count else "新建工程")
 
     def _build_preview_panel(self) -> QFrame:
         panel = QFrame()

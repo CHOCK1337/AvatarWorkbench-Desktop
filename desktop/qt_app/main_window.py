@@ -27,6 +27,7 @@ from qt_app.studio import motion, transition, Pattern, welcome
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QCheckBox
 from qt_app.state import AppState
+from qt_app.widgets.quick_start import QuickStartDialog
 from qt_app.theme import COLORS, apply_dark_titlebar
 from qt_app.views.view_authoring import AuthoringView
 from qt_app.views.view_booth import BoothView
@@ -114,6 +115,7 @@ class MainWindow(QMainWindow):
         state.staging_changed.connect(self._update_staging_badge)
         state.toast_requested.connect(self._show_toast)
         state.navigate_requested.connect(self.switch_tab)
+        state.start_requested.connect(self._quick_start)
         state.update_status_changed.connect(self._on_update_status_changed)
         state.request_app_quit.connect(self._handle_quit_request)
 
@@ -358,6 +360,16 @@ class MainWindow(QMainWindow):
                 self.state.set_active_project(path)
             except Exception as exc:
                 self.state.notify(str(exc), "error")
+
+    def _quick_start(self, create):
+        if getattr(self, "_start_dialog", None) is not None:
+            self._start_dialog.raise_()
+            return
+        dialog = QuickStartDialog(self.state, create, self)
+        self._start_dialog = dialog
+        dialog.finished.connect(lambda _code: setattr(self, "_start_dialog", None))
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.open()
 
     def _on_browse_project(self) -> None:
         chosen = QFileDialog.getExistingDirectory(self, "选择 Unity 工程目录（含 Assets 与 ProjectSettings）")

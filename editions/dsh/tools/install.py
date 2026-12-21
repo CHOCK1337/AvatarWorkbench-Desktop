@@ -95,11 +95,11 @@ def plan(args, root=ROOT):
             elif not dst.exists(): files[dst]=src.read_bytes()
     if conflicts:
         raise ValueError('LOCAL_EDIT_CONFLICT: preserve and merge these files: '+', '.join(conflicts[:12]))
-    storage = (args.storage_root or Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'AvatarWorkbench').resolve()
+    storage = Path(os.path.abspath(args.storage_root or Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'AvatarWorkbench'))
     editor = storage/'editor'/sha(str(project).encode())[:20]
     window = read(editor/'window.json') if (editor/'window.json').is_file() else {}
     binding = Path(args.binding or window.get('task_path') or editor/'selection.json')
-    binding = (binding if binding.is_absolute() else project/binding).resolve()
+    binding = Path(os.path.abspath(binding if binding.is_absolute() else project/binding))
     config_path = root/'local/connection.json'
     config = {'project':str(project),'binding':str(binding),'catalog_file':str(editor/'sources.json'),
               'storage_root':str(storage),'unity_mcp':str(unity_mcp),'dsh_home':str(dsh_home),

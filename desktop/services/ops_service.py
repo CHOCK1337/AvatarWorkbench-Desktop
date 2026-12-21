@@ -13,6 +13,7 @@ from .paths import (
     find_bundled_node,
     find_bundled_python,
     get_desktop_data_root,
+    get_storage_root,
     is_unity_project,
     is_unity_running,
     normalize_path_key,
@@ -346,6 +347,7 @@ def run_setup(
         if apply:
             cmd.append("--apply")
 
+    cmd.extend(["--storage-root", str(get_storage_root())])
     rc, out, err = _run_subprocess(cmd, ed_root, timeout=90)
     raw = (out + ("\n" + err if err.strip() else "")).strip()
     summary = None
@@ -409,6 +411,8 @@ def run_doctor(
     return {
         "status": top_status,
         "report_status": report_status,
+        "project": report.get("project"),
+        "error": (report.get("error") or {}).get("message"),
         "exit_code": rc,
         "edition": edition,
         "no_unity": no_unity,

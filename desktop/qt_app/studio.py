@@ -130,11 +130,11 @@ class Pattern(QFrame):
         self.launch.setCursor(Qt.PointingHandCursor)
         self.launch.clicked.connect(self.start)
         row.addWidget(self.launch)
-        second = QPushButton("工程管理")
+        second = QPushButton("新建工程")
         second.setFixedHeight(44)
         second.setStyleSheet("""QPushButton{font-size:14px;font-weight:600;background:#fffaf1;color:#302126;padding:0 20px;border:2px solid #302126;border-radius:21px;border-bottom-width:4px;}
             QPushButton:hover{background:#fff0a7;}""")
-        second.clicked.connect(lambda:state.navigate_requested.emit("projects"))
+        second.clicked.connect(lambda:state.start_requested.emit(True))
         second.setCursor(Qt.PointingHandCursor)
         row.addWidget(second)
         row.addStretch()
@@ -163,7 +163,7 @@ class Pattern(QFrame):
             self.kicker.setText("VRCHAT   /   AVATAR STUDIO")
             self.head.setToolTip("")
             self.head.setText("开始改模")
-            self.detail.setText("选择本地工程，给角色换装、调整细节。")
+            self.detail.setText("新建工程，或先到素材库选择素体和衣装。")
             self.launch.setText("  选择 Unity 工程")
             self.launch.setIcon(get_icon("folder", INK, 18))
 

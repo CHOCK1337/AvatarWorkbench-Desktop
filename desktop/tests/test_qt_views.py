@@ -415,6 +415,49 @@ class QtViewsTest(unittest.TestCase):
         self.assertTrue(view._preview.isHidden())
         self.assertTrue(self.pkg_png.is_file())
 
+    def test_start_from_library_stop_wait_and_single_delivery(self):
+        from unittest.mock import patch
+        from qt_app.main_window import MainWindow
+        from services import quick_start as start
+        w = MainWindow(self.state, initial_tab="library", auto_check_updates=False)
+        self.addCleanup(w.close)
+        w.show()
+        _pump(120)
+        self.state.toggle_staged_resource(dict(id="body", category="素体", name=self.pkg_path.name,
+                                               path=str(self.pkg_path)))
+        lib = w._views["library"]
+        def until(test):
+            for _ in range(100):
+                if test():
+                    return
+                _pump(20)
+            self.fail("Quick start did not reach the expected stage")
+        with patch.object(start, "connect", return_value={}), patch.object(start, "launch_unity"), \
+                patch.object(start, "ready", return_value=False) as ready, \
+                patch.object(start, "dispatch", return_value="test") as send:
+            lib._start_edit.click()
+            dialog = w._start_dialog
+            self.assertEqual(dialog.projects.currentData(), str(self.proj))
+            dialog.go.click()
+            until(lambda: dialog._timer.isActive())
+            dialog.cancel.click()
+            _pump(60)
+            self.assertEqual(len(self.state.staged_resources), 1)
+            send.assert_not_called()
+            ready.return_value = True
+            lib._start_edit.click()
+            dialog = w._start_dialog
+            dialog.go.click()
+            dialog.go.click()
+            until(lambda: w._start_dialog is None)
+            send.assert_called_once()
+            self.assertFalse(self.state.staged_resources)
+            self.assertEqual(send.call_args.args[-1]["entry"]["selected_resources"][0]["id"], "body")
+        w._views["projects"]._new_project.click()
+        self.assertFalse(w._start_dialog.projects.currentData())
+        w._start_dialog.reject()
+        _pump(100)
+
     def test_first_scan_selects_directory_and_enables_rescan(self) -> None:
         from unittest.mock import patch
         from PySide6.QtWidgets import QFileDialog

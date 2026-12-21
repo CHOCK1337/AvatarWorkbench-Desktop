@@ -32,8 +32,8 @@ from ..workers import run_async
 
 STATUS_META = {
     "received": ("已保存，等待读取", "warn"),
-    "waiting_dsh": ("已发出，等 DSH 读取", "accent"),
-    "waiting_antigravity": ("已发出，等 Antigravity 读取", "accent"),
+    "waiting_dsh": ("已保存，等 DSH 读取", "accent"),
+    "waiting_antigravity": ("已保存，等 Antigravity 读取", "accent"),
     "binding_pending": ("等待绑定确认", "warn"),
     "accepted": ("已接收", "ok"),
     "seen": ("AI 已读", "ok"),

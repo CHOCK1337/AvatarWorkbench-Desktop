@@ -106,6 +106,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("TASK_PROJECT_MISMATCH",status["routing_issues"])
         with self.assertRaisesRegex(ValueError,"CONTEXT_NOT_READY"):self.lease("connect")
 
+    def test_redirected_appdata_uses_unity_logical_inbox(self):
+        from unittest.mock import patch
+        original = Path.resolve
+        def redirected(path, *args, **kwargs):
+            if path == self.tasks[0]:
+                return self.base/"LocalCache"/"selection.json"
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "resolve", redirected):
+            context = self.select(0)
+            self.assertEqual(context["binding"], str(self.tasks[0]))
+            self.assertEqual(self.bridge.space.name, hashlib.sha256(os.path.abspath(self.tasks[0]).encode()).hexdigest()[:20])
+            self.assertEqual(value(self.bridge.call("feedback_read", {"id":self.id}))["entries"][0]["id"], self.id)
+
     def test_explicit_binding_does_not_rewrite_window(self):
         before=self.windows[0].read_bytes()
         alternative=write(self.base/"intentional.json",{"project_path":str(self.projects[0]),"status":"ACTIVE"})

@@ -15,10 +15,10 @@ def read_json(path, limit=4*1024*1024):
 
 def data_root(config, override=None):
     if override is not None:
-        return Path(override).resolve()
+        return Path(os.path.abspath(override))
     if config.get("storage_root"):
-        return Path(config["storage_root"]).resolve()
-    return (Path(os.environ.get("LOCALAPPDATA", str(Path.home()/".local/share")))/"AvatarWorkbench").resolve()
+        return Path(os.path.abspath(config["storage_root"]))
+    return Path(os.path.abspath(Path(os.environ.get("LOCALAPPDATA", str(Path.home()/".local/share")))/"AvatarWorkbench"))
 
 class WorkflowContext:
     def __init__(self, config, project=None, binding=None, storage=None, selected=False):
@@ -28,7 +28,7 @@ class WorkflowContext:
         self.editor = self.storage/"editor"/hashlib.sha256(str(self.project).encode()).hexdigest()[:20]
         self.window_file = self.editor/"window.json"
         self.source = "explicit_binding" if selected and binding else "saved_window" if selected else "configured"
-        self.binding = Path(binding).resolve() if binding else self.window_binding() if selected else Path(config["binding"]).resolve()
+        self.binding = Path(os.path.abspath(binding)) if binding else self.window_binding() if selected else Path(os.path.abspath(config["binding"]))
         configured_project = Path(config["project"]).resolve()
         self.index = (Path(config["catalog_file"]).resolve()
                       if not selected and self.project == configured_project and self.storage == data_root(config) and config.get("catalog_file")
@@ -42,7 +42,7 @@ class WorkflowContext:
         if task and not isinstance(task, str):
             raise ValueError("INVALID_WINDOW_TASK_PATH")
         value = Path(task) if task else self.editor/"selection.json"
-        return (value if value.is_absolute() else self.project/value).resolve()
+        return Path(os.path.abspath(value if value.is_absolute() else self.project/value))
 
     @classmethod
     def select(cls, config, project, binding=None, storage=None):

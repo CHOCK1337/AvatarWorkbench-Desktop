@@ -24,7 +24,8 @@ def stamp():
 
 def location(binding, storage=None):
     root = Path(storage) if storage else Path(os.environ.get("LOCALAPPDATA", str(Path.home() / ".local/share"))) / "AvatarWorkbench"
-    namespace = hashlib.sha256(str(Path(binding).resolve()).encode("utf-8")).hexdigest()[:20]
+    # Match Unity Path.GetFullPath even when MSIX redirects AppData after first use.
+    namespace = hashlib.sha256(os.path.abspath(binding).encode("utf-8")).hexdigest()[:20]
     return root / namespace
 
 

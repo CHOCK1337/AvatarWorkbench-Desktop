@@ -476,6 +476,7 @@ def create_feedback(
     pixel_rect: dict | None = None,
     selected_resources: list | None = None,
     selected_product_references: list | None = None,
+    assembly: dict | None = None,
 ) -> dict:
     if not project_path:
         raise ValueError("请先选择或注册一个 Unity 工程")
@@ -550,6 +551,8 @@ def create_feedback(
         "created_at": now,
         "updated_at": now,
     }
+    if assembly is not None:
+        entry["assembly"] = assembly
     delivery = {
         "format": "avatar-ui-delivery-v1",
         "feedback_id": fid,

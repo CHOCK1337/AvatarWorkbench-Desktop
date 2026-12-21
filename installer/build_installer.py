@@ -497,6 +497,9 @@ def write_update_manifest(output_dir: Path, record: dict, release_date: str) -> 
     exe_name = record["file"]
     notes = (
         f"## Avatar Workbench Desktop v{ver}\n\n"
+        "- 从本机 VCC 模板新建工程，或在素材库选好素体和衣装后点开始改模。\n"
+        "- 自动接入所选客户端，检测 Unity 工程后交接装配和优化需求，等待时可随时接手。\n"
+        "- 修复 DSH 在 Windows 路径重定向后找不到需求的问题。\n"
         "- 修复切换到素体等分类时滚动条反复显隐、卡片持续闪烁的问题。\n"
         "- 素材库随窗口自动调整列数，点选素材后展开预览，按 Esc 可收起。\n"
         "- 按本地商品编号、款名和目录匹配封面，排除常见 UV 贴图和操作教程。\n"
