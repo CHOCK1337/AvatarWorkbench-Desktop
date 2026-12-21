@@ -3,10 +3,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QFont, QFontMetrics, QPixmap
+from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
+    QComboBox,
+    QCheckBox,
     QFileDialog,
+    QSizePolicy,
+    QSpinBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -29,15 +33,20 @@ from services import catalog_service, mesh_preview
 from ..icons import get_icon
 from ..state import AppState
 from ..theme import COLORS
+from ..widgets.library_cards import Gallery
 from ..widgets.viewer3d import MeshViewer3DWidget
 from ..workers import run_async
 
-CAT_COLORS = {
-    "全部": "#f6b08e", "素体": "#e6a8b8", "衣服": "#6ec7d6", "头发": "#f5c76b",
-    "配饰": "#c9a4e6", "道具": "#79dda5", "材质": "#ec946f", "面捕": "#8fd3d6",
-    "插件": "#9aa8ba", "动作": "#d8c882", "音效": "#98b6f0", "字体": "#b4b9c4",
-    "其他": "#798599", "未分类": "#5b6577",
-}
+_PAGE = 48
+
+
+def _combo():
+    combo = QComboBox()
+    combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    combo.setMinimumContentsLength(5)
+    combo.setMaxVisibleItems(14)
+    return combo
 
 
 def _fmt_size(bytes_val: int | None) -> str:
@@ -62,6 +71,8 @@ def _clear_layout(lay) -> None:
 class LibraryView(QWidget):
     """Elevated gallery asset browser with 3-point studio 3D preview & package inspector."""
 
+    scan_progress = Signal(int)
+
     def __init__(self, state: AppState, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.state = state
@@ -77,6 +88,14 @@ class LibraryView(QWidget):
         self._current_img_path = ""
         self._load_seq = 0
         self._inspect_seq = 0
+        self._offset = 0
+        self._migrating: set[str] = set()
+        self._scanning = False
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(130)
+        self._search_timer.timeout.connect(self._apply_search)
+        self.scan_progress.connect(lambda n: self._scan.setText(f"已扫 {n:,}"))
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -90,7 +109,7 @@ class LibraryView(QWidget):
         self._splitter.setStretchFactor(0, 0)
         self._splitter.setStretchFactor(1, 2)
         self._splitter.setStretchFactor(2, 2)
-        self._splitter.setSizes([182, 500, 480])
+        self._splitter.setSizes([192, 530, 450])
 
         self.state.staging_changed.connect(lambda _r, _b: self._on_staging_changed())
         self.state.active_project_changed.connect(lambda _p: self.refresh())
@@ -117,44 +136,60 @@ class LibraryView(QWidget):
         hdr.addWidget(btn_reset)
         lay.addLayout(hdr)
 
-        cat_scroll = QScrollArea()
-        cat_scroll.setWidgetResizable(True)
-        cat_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        cat_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        cat_host = QWidget()
-        self._cat_lay = QVBoxLayout(cat_host)
-        self._cat_lay.setContentsMargins(0, 0, 2, 0)
-        self._cat_lay.setSpacing(2)
-        cat_scroll.setWidget(cat_host)
-        lay.addWidget(cat_scroll, 2)
-
-        b_lbl = QLabel("适配素体")
-        b_lbl.setStyleSheet(f"color: {COLORS['muted']}; font-weight: 700; font-size: 12px; padding-top: 6px;")
-        lay.addWidget(b_lbl)
-        self._base_scroll = QScrollArea()
-        self._base_scroll.setWidgetResizable(True)
-        self._base_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._base_scroll.setMaximumHeight(96)
-        base_host = QWidget()
-        self._base_lay = QGridLayout(base_host)
-        self._base_lay.setContentsMargins(0, 0, 0, 0)
-        self._base_lay.setSpacing(4)
-        self._base_scroll.setWidget(base_host)
-        lay.addWidget(self._base_scroll)
-
-        d_lbl = QLabel("索引目录")
-        d_lbl.setStyleSheet(f"color: {COLORS['muted']}; font-weight: 700; font-size: 12px; padding-top: 6px;")
-        lay.addWidget(d_lbl)
-        self._dir_scroll = QScrollArea()
-        self._dir_scroll.setWidgetResizable(True)
-        self._dir_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._dir_scroll.setMaximumHeight(110)
-        dir_host = QWidget()
-        self._dir_lay = QVBoxLayout(dir_host)
-        self._dir_lay.setContentsMargins(0, 0, 0, 0)
-        self._dir_lay.setSpacing(3)
-        self._dir_scroll.setWidget(dir_host)
-        lay.addWidget(self._dir_scroll)
+        self._sidebar_scroll = QScrollArea()
+        self._sidebar_scroll.setWidgetResizable(True)
+        self._sidebar_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._sidebar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        host = QWidget()
+        body = QVBoxLayout(host)
+        body.setContentsMargins(0, 0, 3, 2)
+        body.setSpacing(2)
+        self._sidebar_scroll.setWidget(host)
+        lay.addWidget(self._sidebar_scroll, 1)
+        self._cats = {}
+        for cat in catalog_service.ALL_CATEGORIES:
+            btn = QPushButton(cat)
+            btn.setCheckable(True)
+            btn.setFixedHeight(27)
+            btn.setStyleSheet(
+                f"QPushButton {{ text-align:left; border:0; padding:3px 9px; border-radius:8px; background:transparent; }}"
+                f"QPushButton:hover {{background:{COLORS['raised']};}}"
+                f"QPushButton:checked {{background:{COLORS['accent_bg']}; color:{COLORS['accent_text']}; font-weight:700;}}")
+            btn.clicked.connect(lambda _c, c=cat: self._select_category(c))
+            self._cats[cat] = btn
+            body.addWidget(btn)
+        for title, attr in (("适配素体", "_base_combo"), ("索引目录", "_dirs")):
+            lbl = QLabel(title)
+            lbl.setStyleSheet(f"color: {COLORS['muted']}; font-weight: 700; font-size: 12px; padding-top: 5px;")
+            body.addWidget(lbl)
+            if attr == "_dirs":
+                self._dir_title = lbl
+            combo = _combo()
+            setattr(self, attr, combo)
+            body.addWidget(combo)
+        self._base_combo.setEditable(True)
+        self._base_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self._base_combo.completer().setFilterMode(Qt.MatchFlag.MatchContains)
+        self._base_combo.completer().setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self._base_combo.lineEdit().setClearButtonEnabled(True)
+        self._base_combo.setToolTip("可直接输入素体名，或从列表选择")
+        self._base_combo.lineEdit().setPlaceholderText("输入或选择素体")
+        self._base_combo.activated.connect(self._choose_base)
+        self._base_combo.lineEdit().textEdited.connect(self._base_edited)
+        self._base_combo.lineEdit().returnPressed.connect(self._base_entered)
+        self._dirs.currentIndexChanged.connect(self._directory_changed)
+        row = QHBoxLayout()
+        self._rescan = QPushButton("重新扫描")
+        self._remove = QPushButton("移除")
+        for b in (self._rescan, self._remove):
+            b.setProperty("compact", "true")
+            b.setEnabled(False)
+            row.addWidget(b)
+        self._remove.setToolTip("只移除目录索引，保留原文件")
+        self._rescan.clicked.connect(lambda: self._start_scan(self._dirs.currentData()["path"]))
+        self._remove.clicked.connect(lambda: self._remove_dir(self._dirs.currentData()["id"]))
+        body.addLayout(row)
+        body.addStretch(1)
         return panel
 
     def _build_center_grid(self) -> QFrame:
@@ -177,31 +212,56 @@ class LibraryView(QWidget):
         hdr.addWidget(self._total_pill, 0)
         hdr.addStretch(1)
 
-        self._search_edit = QLineEdit()
-        self._search_edit.setPlaceholderText("搜索名称 / 素体 / 格式…")
-        self._search_edit.setMinimumWidth(120)
-        self._search_edit.setMaximumWidth(210)
-        self._search_edit.returnPressed.connect(self._apply_search)
-        hdr.addWidget(self._search_edit, 1)
-
-        btn_scan = QPushButton("扫描目录")
-        btn_scan.setIcon(get_icon("folder", COLORS["on_fill"], 13))
-        btn_scan.setProperty("variant", "primary")
-        btn_scan.clicked.connect(self._scan_folder)
-        hdr.addWidget(btn_scan, 0)
+        self._scan = QPushButton("扫描目录")
+        self._scan.setIcon(get_icon("folder", COLORS["on_fill"], 13))
+        self._scan.setProperty("variant", "primary")
+        self._scan.clicked.connect(self._scan_folder)
+        hdr.addWidget(self._scan)
         lay.addLayout(hdr)
-
-        self._grid_scroll = QScrollArea()
-        self._grid_scroll.setWidgetResizable(True)
-        self._grid_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._grid_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._grid_host = QWidget()
-        self._grid_lay = QGridLayout(self._grid_host)
-        self._grid_lay.setContentsMargins(0, 2, 4, 2)
-        self._grid_lay.setSpacing(10)
-        self._grid_lay.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        self._grid_scroll.setWidget(self._grid_host)
-        lay.addWidget(self._grid_scroll, 1)
+        controls = QHBoxLayout()
+        self._search_edit = QLineEdit()
+        self._search_edit.setPlaceholderText("搜索款名、素体、文件格式…")
+        self._search_edit.setClearButtonEnabled(True)
+        self._search_edit.returnPressed.connect(self._apply_search)
+        self._search_edit.textChanged.connect(lambda: self._search_timer.start())
+        controls.addWidget(self._search_edit, 1)
+        self._by_file = QCheckBox("逐文件")
+        self._by_file.setToolTip("默认按款合并，勾选后展示所有文件")
+        self._by_file.toggled.connect(lambda: self.refresh())
+        controls.addWidget(self._by_file)
+        lay.addLayout(controls)
+        self._empty = QLabel("扫描目录，查找本地素材")
+        self._empty.setWordWrap(True)
+        self._empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty.setStyleSheet(f"color:{COLORS['muted']};")
+        lay.addWidget(self._empty, 1)
+        self._grid = Gallery(self.state)
+        self._grid.currentRowChanged.connect(self._pick_row)
+        self._grid.action.connect(self._card_action)
+        self._grid.hide()
+        lay.addWidget(self._grid, 1)
+        footer = QHBoxLayout()
+        self._prev = QPushButton("上一页")
+        self._next = QPushButton("下一页")
+        self._page = QSpinBox()
+        self._page.setRange(1, 1)
+        self._page.setKeyboardTracking(False)
+        self._page.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._page.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        self._page.setFixedWidth(64)
+        self._page.valueChanged.connect(lambda n: self.refresh((n-1)*_PAGE))
+        self._pages = QLabel("/ 1")
+        for b in (self._prev, self._next):
+            b.setProperty("compact", "true")
+        self._prev.clicked.connect(self._page.stepDown)
+        self._next.clicked.connect(self._page.stepUp)
+        footer.addWidget(self._prev)
+        footer.addStretch()
+        footer.addWidget(self._page)
+        footer.addWidget(self._pages)
+        footer.addStretch()
+        footer.addWidget(self._next)
+        lay.addLayout(footer)
         return panel
 
     def _build_preview_panel(self) -> QFrame:
@@ -219,6 +279,8 @@ class LibraryView(QWidget):
         hdr.addWidget(self._prev_icon)
         self._prev_title = QLabel("预览区")
         self._prev_title.setStyleSheet(f"font-size: 14px; font-weight: 700; color: {COLORS['text']};")
+        self._prev_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._prev_title.setTextFormat(Qt.TextFormat.PlainText)
         hdr.addWidget(self._prev_title, 1)
         self._btn_stage = QPushButton("加入改模需求")
         self._btn_stage.setProperty("compact", "true")
@@ -227,6 +289,25 @@ class LibraryView(QWidget):
         hdr.addWidget(self._btn_stage, 0)
         lay.addLayout(hdr)
 
+        self._choice = QWidget()
+        ch = QVBoxLayout(self._choice)
+        ch.setContentsMargins(0, 0, 0, 0)
+        ch.setSpacing(5)
+        self._choice_hint = QLabel()
+        self._choice_hint.setStyleSheet(f"color:{COLORS['muted']};font-size:12px;")
+        self._choice_hint.setWordWrap(True)
+        ch.addWidget(self._choice_hint)
+        self._variants = _combo()
+        self._variants.activated.connect(self._variant_changed)
+        choice_row = QHBoxLayout()
+        choice_row.addWidget(self._variants, 1)
+        self._show_extras = QCheckBox("附带文件")
+        self._show_extras.setToolTip("切换到同款的配套材质、贴图和参考图")
+        self._show_extras.clicked.connect(self._list_variants)
+        choice_row.addWidget(self._show_extras)
+        ch.addLayout(choice_row)
+        lay.addWidget(self._choice)
+        self._choice.hide()
         self._stack = QStackedWidget()
         lay.addWidget(self._stack, 1)
 
@@ -246,7 +327,7 @@ class LibraryView(QWidget):
         pt = QLabel("选择素材查看预览")
         pt.setStyleSheet(f"font-size: 14px; font-weight: 700; color: {COLORS['text']}; border: none; background: transparent;")
         pt.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        pd = QLabel("支持：OBJ·FBX 三点布光 3D 查看器 · .unitypackage 内置封面与资源树\n图片缩放标注 · .prefab 组件摘要")
+        pd = QLabel("同款的不同适配收在一张卡片里。\n选择具体文件后，再加入改模需求。")
         pd.setAlignment(Qt.AlignmentFlag.AlignCenter)
         pd.setWordWrap(True)
         pd.setStyleSheet(f"color: {COLORS['faint']}; font-size: 12px; border: none; background: transparent;")
@@ -389,9 +470,18 @@ class LibraryView(QWidget):
         pfl.addWidget(self._pf_refs)
         self._stack.addWidget(p_pf)
 
+        self._info = QLabel()
+        self._info.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._info.setWordWrap(True)
+        self._info.setTextFormat(Qt.TextFormat.PlainText)
+        self._info.setStyleSheet(f"color:{COLORS['muted']};padding:12px;")
+        self._stack.addWidget(self._info)
+
         # Footer
         self._meta_lbl = QLabel("")
         self._meta_lbl.setWordWrap(True)
+        self._meta_lbl.setTextFormat(Qt.TextFormat.PlainText)
+        self._meta_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._meta_lbl.setStyleSheet(f"color: {COLORS['faint']}; font-size: 12px;")
         lay.addWidget(self._meta_lbl)
         foot = QHBoxLayout()
@@ -407,207 +497,130 @@ class LibraryView(QWidget):
 
     def _render_catalog(self, data: dict) -> None:
         self._data = data or {}
-        cats = self._data.get("categories") or catalog_service.ALL_CATEGORIES
         counts = self._data.get("category_counts") or {}
         total = int(self._data.get("total") or 0)
-        self._total_pill.setText(f"{total} 项")
-
-        _clear_layout(self._cat_lay)
-        for cat in cats:
-            c = counts.get("全部", total) if cat == "全部" else counts.get(cat, 0)
-            btn = QPushButton(f"  {cat}   ({c})")
-            btn.setCheckable(True)
+        self._total_pill.setText(f"{total:,} " + ("个文件" if self._by_file.isChecked() else "项"))
+        self._total_pill.setToolTip(f"共索引 {data.get('file_count', 0):,} 个文件，默认合并同款适配")
+        for cat, btn in self._cats.items():
+            n = counts.get(cat, 0)
+            btn.setVisible(bool(n) or cat in ("全部", "素体", self._category))
             btn.setChecked(cat == self._category)
-            active_bg = COLORS["accent_bg"] if cat == self._category else "transparent"
-            active_fg = COLORS["accent_text"] if cat == self._category else COLORS["text"]
-            btn.setStyleSheet(
-                f"QPushButton {{ text-align: left; background: {active_bg}; color: {active_fg}; "
-                f"border: none; "
-                f"border-radius: 8px; padding: 6px 8px; font-weight: {'700' if cat == self._category else '500'}; }}"
-                f"QPushButton:hover {{ background: {COLORS['raised']}; }}"
-            )
-            btn.clicked.connect(lambda _c, ct=cat: self._select_category(ct))
-            self._cat_lay.addWidget(btn)
-        self._cat_lay.addStretch(1)
+            btn.setText(f"{cat}   {n:,}")
 
-        _clear_layout(self._base_lay)
-        bases = self._data.get("bases") or []
-        if not bases:
-            lbl = QLabel("暂无素体标签")
-            lbl.setStyleSheet(f"color: {COLORS['faint']}; font-size: 12px;")
-            self._base_lay.addWidget(lbl, 0, 0)
-        else:
-            for idx, b in enumerate(bases):
-                cb = QPushButton(b)
-                cb.setFixedHeight(23)
-                cb.setProperty("compact", "true")
-                cb.setCheckable(True)
-                cb.setChecked(b == self._base)
-                if b == self._base:
-                    cb.setStyleSheet(f"background: {COLORS['accent_bg']}; border-color: {COLORS['fill']}; color: {COLORS['accent_text']};")
-                cb.clicked.connect(lambda _c, bn=b: self._toggle_base(bn))
-                self._base_lay.addWidget(cb, idx // 2, idx % 2)
+        bases = data.get("bases", [])
+        combo = self._base_combo
+        if bases != [combo.itemText(i) for i in range(1, combo.count())] or not combo.count():
+            combo.clear()
+            combo.addItem("全部素体", "")
+            for base in bases:
+                combo.addItem(base, base)
+        combo.setCurrentIndex(max(0, combo.findData(self._base)))
+        current = self._dirs.currentData() or {}
+        self._dirs.blockSignals(True)
+        self._dirs.clear()
+        dirs = data.get("directories", [])
+        for d in dirs:
+            self._dirs.addItem(d["name"], d)
+            if current.get("id") == d["id"]:
+                self._dirs.setCurrentIndex(self._dirs.count()-1)
+        self._dirs.setPlaceholderText("未扫描目录")
+        self._dirs.blockSignals(False)
+        self._directory_changed()
 
-        _clear_layout(self._dir_lay)
-        dirs = self._data.get("directories") or []
-        if not dirs:
-            lbl = QLabel("未挂载目录")
-            lbl.setStyleSheet(f"color: {COLORS['faint']}; font-size: 12px;")
-            self._dir_lay.addWidget(lbl)
-        else:
-            for d in dirs:
-                row = QWidget()
-                rl = QHBoxLayout(row)
-                rl.setContentsMargins(2, 1, 2, 1)
-                rl.setSpacing(4)
-                nm = QLabel(f"{d.get('name', '')} ({d.get('count', 0)})")
-                nm.setToolTip(str(d.get("path") or ""))
-                nm.setStyleSheet(f"color: {COLORS['muted']}; font-size: 12px;")
-                rl.addWidget(nm, 1)
-                if d.get("origin") != "sources_json":
-                    rm = QPushButton("×")
-                    rm.setFixedSize(18, 18)
-                    rm.setStyleSheet("border: none; background: transparent; padding: 0; min-height: 0;")
-                    rm.clicked.connect(lambda _c, did=str(d.get("id") or ""): self._remove_dir(did))
-                    rl.addWidget(rm)
-                self._dir_lay.addWidget(row)
-        self._dir_lay.addStretch(1)
+        items = data.get("items", [])
+        self._offset = data["offset"]
+        pages = max(1, (total + _PAGE - 1) // _PAGE)
+        self._page.blockSignals(True)
+        self._page.setMaximum(pages)
+        self._page.setValue(1 + self._offset // _PAGE)
+        self._page.blockSignals(False)
+        self._pages.setText(f"/ {pages}")
+        self._prev.setEnabled(self._page.value() > 1)
+        self._next.setEnabled(self._page.value() < pages)
+        self._empty.setVisible(not items)
+        self._grid.setVisible(bool(items))
+        self._empty.setText("没有符合条件的素材，试试重置筛选。" if dirs else "扫描目录，查找本地素材")
+        self._clear_preview()
+        # Tiny meshes can display immediately. Searching a large library must
+        # not launch a decompression or mesh parse for every keystroke.
+        idx = next((i for i, it in enumerate(items) if it["preview_kind"] == "mesh"
+                    and it["size_bytes"] < 256*1024), -1) if total <= 5 else -1
+        self._grid.populate(items, idx)
+        if idx >= 0:
+            self._pick_row(idx)
+        if not self._scanning:
+            legacy = next((d for d in dirs if d.get("needs_rescan") and d["id"] not in self._migrating), None)
+            if legacy:
+                self._migrating.add(legacy["id"])
+                self._start_scan(legacy["path"], migration=True)
 
-        items = self._data.get("items") or []
-        self._rebuild_grid(items)
+    def _clear_preview(self):
+        self._inspect_seq += 1
+        self._selected_item = None
+        self._choice.hide()
+        self._prev_title.setText("预览区")
+        self._btn_stage.setEnabled(False)
+        self._btn_stage.setText("加入改模需求")
+        self._btn_reveal.setEnabled(False)
+        self._stack.setCurrentIndex(0)
+        self._meta_lbl.clear()
 
-        if items and (
-            self._selected_item is None
-            or not any(i.get("path") == self._selected_item.get("path") for i in items)
-        ):
-            pref = next((i for i in items if i.get("preview_kind") == "mesh"), items[0])
-            self._select_item(pref)
-
-    def _rebuild_grid(self, items: list[dict]) -> None:
-        _clear_layout(self._grid_lay)
-        if not items:
-            empty = QWidget()
-            el = QVBoxLayout(empty)
-            el.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            el.setSpacing(8)
-            em = QLabel()
-            em.setPixmap(get_icon("folder", COLORS["accent"], 40).pixmap(40, 40))
-            em.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            el.addWidget(em)
-            txt = QLabel("这里还没有素材\n扫描目录，查找模型、衣装和图片。")
-            txt.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            txt.setWordWrap(True)
-            txt.setStyleSheet(f"color: {COLORS['muted']}; padding: 12px;")
-            el.addWidget(txt)
-            self._grid_lay.addWidget(empty, 0, 0, 1, 2)
+    def _pick_row(self, idx):
+        if idx < 0:
             return
+        item = self._data["items"][idx]
+        variants = item.get("variants", [])
+        self._choice.setVisible(bool(variants))
+        self._variants.clear()
+        if variants:
+            self._show_extras.setVisible(item["primary_count"] < len(variants))
+            self._show_extras.setChecked(False)
+            self._list_variants(False)
+        else:
+            self._select_item(item)
 
-        vp_w = self._grid_scroll.viewport().width()
-        cols = 2 if vp_w < 580 else 3
-        sel_path = self._selected_item.get("path") if self._selected_item else None
-        for idx, item in enumerate(items):
-            picked = self.state.is_resource_staged(str(item.get("id") or ""))
-            selected = item.get("path") == sel_path
-            card = QFrame()
-            card.setObjectName("AssetTile")
-            card.setMinimumWidth(164)
-            border = COLORS["fill"] if picked else (COLORS["accent"] if selected else COLORS["line"])
-            bg = COLORS["accent_bg"] if picked else COLORS["raised"]
-            card.setStyleSheet(
-                f"QFrame#AssetTile {{ background: {bg}; border: 1.5px solid {border}; border-radius: 10px; }}"
-                f"QFrame#AssetTile:hover {{ border: 1.5px solid {COLORS['accent']}; background: {COLORS['elevated']}; }}"
-            )
-            card.setCursor(Qt.CursorShape.PointingHandCursor)
+    def _list_variants(self, extras):
+        item = self._data["items"][self._grid.currentRow()]
+        variants = item["variants"]
+        main = item["primary_count"]
+        count = len(item["bases"])
+        hint = f"适配 {count} 个素体  ·  " if count > 1 else ""
+        ids = range(main, len(variants)) if extras else range(main)
+        self._choice_hint.setText(f"{hint}{len(ids)} 个{'附带' if extras else ''}文件，加入需求时仅使用所选文件")
+        self._variants.clear()
+        for i in ids:
+            variant = variants[i]
+            label = " / ".join(variant["bases"]) if variant["kind"] != "image" else "图片"
+            self._variants.addItem((label + "  ·  " if label else "") + variant["name"], i)
+            idx = self._variants.count() - 1
+            self._variants.setItemData(idx, variant["path"], Qt.ItemDataRole.ToolTipRole)
+            if variant["id"] == item["id"]:
+                self._variants.setCurrentIndex(idx)
+        self._variant_changed(self._variants.currentIndex())
 
-            cl = QVBoxLayout(card)
-            cl.setContentsMargins(7, 7, 7, 8)
-            cl.setSpacing(5)
+    def _variant_changed(self, idx):
+        row = self._data["items"][self._grid.currentRow()]
+        self._select_item(row["variants"][self._variants.itemData(idx)])
+        self._prev_title.setText(row["display_name"])
+        self._variants.setToolTip(self._selected_item["path"])
 
-            # Hero cover frame with floating frosted category badge
-            cover_frame = QFrame()
-            cover_frame.setObjectName("AssetCover")
-            cover_frame.setFixedHeight(108)
-            cover_frame.setStyleSheet(
-                f"QFrame#AssetCover {{ background: #0d1015; border: 1px solid {COLORS['edge']}; border-radius: 7px; }}"
-            )
-            cf_lay = QVBoxLayout(cover_frame)
-            cf_lay.setContentsMargins(4, 4, 4, 4)
-            cf_lay.setSpacing(0)
-
-            cover = QLabel()
-            cover.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            cover.setStyleSheet("border: none; background: transparent;")
-            tp = item.get("thumbnail_path")
-            if tp and Path(str(tp)).is_file():
-                pm = QPixmap(str(tp))
-                if not pm.isNull():
-                    cover.setPixmap(pm.scaled(168, 92, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
-                else:
-                    cover.setPixmap(get_icon("package", COLORS["muted"], 30).pixmap(30, 30))
-            else:
-                k = str(item.get("preview_kind") or "")
-                ic_name = "cube" if k == "mesh" else ("package" if k == "unitypackage" else ("image" if k == "image" else "folder"))
-                ic_col = COLORS["cool"] if k == "mesh" else (COLORS["accent"] if k == "unitypackage" else COLORS["muted"])
-                cover.setPixmap(get_icon(ic_name, ic_col, 32).pixmap(32, 32))
-            cf_lay.addWidget(cover, 1)
-
-            badge_row = QHBoxLayout()
-            badge_row.setContentsMargins(2, 0, 2, 0)
-            ext_txt = str(item.get("ext") or item.get("kind") or "").upper().lstrip(".")
-            fmt_pill = QLabel(ext_txt)
-            fmt_pill.setStyleSheet(
-                f"background: rgba(13,16,21,220); border: 1px solid {COLORS['line']}; border-radius: 4px; "
-                f"color: {COLORS['muted']}; font-size: 9px; font-weight: 700; padding: 1px 5px;"
-            )
-            badge_row.addWidget(fmt_pill)
-            badge_row.addStretch(1)
-            cat_badge = QLabel(str(item.get("category") or "未分类"))
-            cat_col = CAT_COLORS.get(str(item.get("category") or ""), "#798599")
-            cat_badge.setStyleSheet(
-                f"background: rgba(13,16,21,220); border: 1px solid {cat_col}; border-radius: 4px; "
-                f"color: {cat_col}; font-size: 9px; font-weight: 700; padding: 1px 5px;"
-            )
-            badge_row.addWidget(cat_badge)
-            cf_lay.addLayout(badge_row)
-            cl.addWidget(cover_frame)
-
-            raw_name = str(item.get("name") or "")
-            name_lbl = QLabel()
-            name_font = QFont("Microsoft YaHei UI")
-            name_font.setPixelSize(12)
-            name_font.setWeight(QFont.Weight.DemiBold)
-            name_lbl.setFont(name_font)
-            name_lbl.setToolTip(raw_name)
-            name_lbl.setStyleSheet(f"border: none; background: transparent; color: {COLORS['text']};")
-            name_lbl.setText(QFontMetrics(name_font).elidedText(raw_name, Qt.TextElideMode.ElideMiddle, 148))
-            cl.addWidget(name_lbl)
-
-            foot = QHBoxLayout()
-            foot.setSpacing(4)
-            sz_lbl = QLabel(_fmt_size(item.get("size_bytes")))
-            sz_lbl.setStyleSheet(f"border: none; background: transparent; color: {COLORS['faint']}; font-size: 10px;")
-            foot.addWidget(sz_lbl, 1)
-            pick_btn = QPushButton("已加入" if picked else "+ 需求")
-            pick_btn.setFixedHeight(24)
-            pick_btn.setProperty("compact", "true")
-            if picked:
-                pick_btn.setProperty("variant", "primary")
-            pick_btn.clicked.connect(lambda _c, it=item: self.state.toggle_staged_resource(it))
-            foot.addWidget(pick_btn)
-            cl.addLayout(foot)
-
-            card.mousePressEvent = lambda _e, it=item: self._select_item(it)  # type: ignore[method-assign]
-            self._grid_lay.addWidget(card, idx // cols, idx % cols)
-        for c in range(cols):
-            self._grid_lay.setColumnStretch(c, 1)
+    def _card_action(self, idx):
+        if self._grid.currentRow() != idx:
+            self._grid.setCurrentRow(idx)
+        if self._data["items"][idx].get("variants"):
+            self._variants.showPopup()
+        else:
+            self._toggle_selected_stage()
 
     def _select_item(self, item: dict) -> None:
         self._selected_item = item
-        self._prev_title.setText(str(item.get("name") or "预览区"))
+        self._prev_title.setText(item["name"])
+        self._prev_title.setToolTip(item["path"])
         self._btn_stage.setEnabled(True)
         self._btn_reveal.setEnabled(True)
         self._sync_stage_button()
-        self._rebuild_grid(self._data.get("items") or [])
+        self._info.setText("正在读取所选文件…")
+        self._stack.setCurrentWidget(self._info)
 
         self._inspect_seq += 1
         seq = self._inspect_seq
@@ -636,8 +649,9 @@ class LibraryView(QWidget):
             catalog_service.inspect_asset,
             path,
             self.state.allowlist,
+            bulk=True,
             on_success=lambda ins: self._apply_inspect_data(seq, item, ins),
-            on_error=lambda e: self.state.notify(f"解析素材失败：{e}", "error") if seq == self._inspect_seq else None,
+            on_error=lambda e: self._info.setText(f"读取失败，可在资源管理器查看原文件。\n{e}") if seq == self._inspect_seq else None,
             owner=self,
         )
 
@@ -676,11 +690,16 @@ class LibraryView(QWidget):
             self._img_zoom = 1.0
             self._render_zoom_image()
             self._stack.setCurrentIndex(2)
-        elif pkind == "unitypackage" and isinstance(ins.get("unitypackage"), dict):
-            up = ins["unitypackage"]
+        elif pkind in ("unitypackage", "archive"):
+            up = ins[pkind]
             self._pkg_preview_paths = [str(p) for p in (up.get("preview_paths") or []) if Path(str(p)).is_file()]
             self._pkg_preview_idx = 0
             self._render_pkg_preview()
+            self._pkg_cover.setVisible(bool(self._pkg_preview_paths))
+            self._pkg_prev_btn.setVisible(len(self._pkg_preview_paths) > 1)
+            self._pkg_next_btn.setVisible(len(self._pkg_preview_paths) > 1)
+            if pkind == "archive":
+                self._pkg_idx_lbl.setText("ZIP 文件目录 · 未解压")
             _clear_layout(self._pkg_chips_lay)
             bd = up.get("breakdown") or {}
             chips = [("共", f"{up.get('asset_count', up.get('entry_count', 0))} 项")]
@@ -711,7 +730,8 @@ class LibraryView(QWidget):
             self._pf_refs.setText("\n".join(refs))
             self._stack.setCurrentIndex(4)
         else:
-            self._stack.setCurrentIndex(0)
+            self._info.setText("此格式可加入改模需求，暂不支持内容预览。")
+            self._stack.setCurrentWidget(self._info)
 
     def _render_pkg_preview(self) -> None:
         if not self._pkg_preview_paths:
@@ -729,7 +749,6 @@ class LibraryView(QWidget):
         pm = QPixmap(self._pkg_preview_paths[idx])
         if not pm.isNull():
             self._pkg_cover.setPixmap(pm.scaled(360, 210, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
-            self._pkg_cover.setText("")
         else:
             self._pkg_cover.setText("预览图解码失败")
 
@@ -777,8 +796,7 @@ class LibraryView(QWidget):
 
     def _on_staging_changed(self) -> None:
         self._sync_stage_button()
-        if self._data.get("items"):
-            self._rebuild_grid(self._data["items"])
+        self._grid.viewport().update()
 
     def _reveal_selected(self) -> None:
         if self._selected_item and self._selected_item.get("path"):
@@ -788,43 +806,81 @@ class LibraryView(QWidget):
         self._category = cat
         self.refresh()
 
-    def _toggle_base(self, base: str) -> None:
-        self._base = "" if self._base == base else base
-        self.refresh()
+    def _choose_base(self, idx):
+        base = self._base_combo.itemData(idx) or ""
+        if base != self._base:
+            self._base = base
+            self.refresh()
+
+    def _base_edited(self, text):
+        if not text and self._base:
+            self._choose_base(0)
+
+    def _base_entered(self):
+        text = self._base_combo.currentText().strip().casefold()
+        idx = next((i for i in range(self._base_combo.count()) if self._base_combo.itemText(i).casefold() == text), -1)
+        if idx >= 0:
+            self._choose_base(idx)
 
     def _reset_filters(self) -> None:
         self._category = "全部"
         self._base = ""
         self._query = ""
         self._search_edit.clear()
+        self._search_timer.stop()
         self.refresh()
 
     def _apply_search(self) -> None:
+        self._search_timer.stop()
         self._query = self._search_edit.text().strip()
         self.refresh()
 
+    def _directory_changed(self):
+        directory = self._dirs.currentData() or {}
+        self._dir_title.setText(f"索引目录 · {directory['count']:,} 个文件" if directory else "索引目录")
+        self._dirs.setToolTip(directory.get("path", ""))
+        for b in (self._rescan, self._remove):
+            b.setEnabled(not self._scanning and directory.get("origin") == "desktop")
+
     def _scan_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "选择本地素材目录（仅只读扫描，不修改文件）")
-        if not folder:
+        folder = QFileDialog.getExistingDirectory(self, "选择本地素材目录（仅读取，不修改原文件）")
+        if folder:
+            self._start_scan(folder)
+
+    def _start_scan(self, folder, migration=False):
+        if self._scanning:
             return
-        run_async(
-            catalog_service.scan_directory,
-            folder,
-            self.state.allowlist,
-            recursive=True,
-            on_success=lambda res: (
-                self.state.notify(f"扫描完成：新增/更新 {res.get('added_items', 0)} 项", "ok"),
-                self.refresh(),
-            ),
-            on_error=lambda e: self.state.notify(f"扫描失败：{e}", "error"),
-            owner=self,
-        )
+        self._scanning = True
+        self._scan.setText("扫描中…")
+        self._scan.setEnabled(False)
+        self._directory_changed()
+
+        def done(result):
+            self._grid.cache.clear()
+            skipped = result["directory"]["skipped"]
+            msg = f"已索引 {result['added_items']:,} 个文件，默认按款展示"
+            self.state.notify(msg + (f"，跳过 {skipped} 个不可读项目" if skipped else ""), "ok")
+            if migration:
+                self.refresh()
+            else:
+                self._reset_filters()
+
+        def finish():
+            self._scanning = False
+            self._scan.setEnabled(True)
+            self._scan.setText("扫描目录")
+            self._directory_changed()
+
+        run_async(catalog_service.scan_directory, folder, self.state.allowlist, progress=self.scan_progress.emit,
+                  on_success=done, on_error=lambda e: self.state.notify(f"扫描失败：{e}", "error"),
+                  on_finally=finish, owner=self, bulk=True)
 
     def _remove_dir(self, dir_id: str) -> None:
         run_async(
             catalog_service.remove_directory,
             dir_id,
-            on_success=lambda _r: (self.state.notify("已移除目录索引记录（原文件未删除）", "ok"), self.refresh()),
+            bulk=True,
+            on_success=lambda _r: (self.state.notify("已移除目录索引，原文件保留", "ok"), self._reset_filters()),
             on_error=lambda e: self.state.notify(str(e), "error"),
             owner=self,
         )
@@ -832,7 +888,7 @@ class LibraryView(QWidget):
     def on_activated(self) -> None:
         self.refresh()
 
-    def refresh(self) -> None:
+    def refresh(self, offset=0) -> None:
         self._load_seq += 1
         seq = self._load_seq
         run_async(
@@ -842,8 +898,10 @@ class LibraryView(QWidget):
             query=self._query,
             category="" if self._category == "全部" else self._category,
             base=self._base,
-            offset=0,
-            limit=60,
+            offset=offset,
+            limit=_PAGE,
+            grouped=not self._by_file.isChecked(),
+            bulk=True,
             on_success=lambda data: self._render_catalog(data) if seq == self._load_seq else None,
             on_error=lambda e: self.state.notify(f"加载素材库失败：{e}", "error"),
             owner=self,

@@ -347,6 +347,53 @@ class QtViewsTest(unittest.TestCase):
         self.assertTrue(Path(pkg_item["thumbnail_path"]).is_file())
         self.assertIsNotNone(lib.viewer3d._mesh)
 
+    def test_library_migrate_filter_and_stage_exact_adaptation(self) -> None:
+        from services import catalog_service as catalog
+        folder = self.assets / "衣服" / "7042776Glitch"
+        folder.mkdir(parents=True)
+        for base in ("Eku", "Shinano"):
+            _make_unitypackage(folder / f"Glitch_{base}.unitypackage", self.pkg_png)
+        _make_png(folder / "Glitch.jpg", 64, 64, QColor("#556677"))
+        for i in range(50):
+            (self.assets / f"sample_{i}.mat").touch()
+        catalog.scan_directory(str(self.assets), self.state.allowlist, max_items=1)
+        doc = catalog._load_library()
+        del doc["directories"][0]["index_version"]
+        catalog._save_library(doc)
+        view = LibraryView(self.state)
+        self.addCleanup(view.close)
+        view.resize(1110, 605)
+        view.show()
+        view.refresh()
+        for _ in range(80):
+            _pump(25)
+            if view._data.get("file_count", 0) > 50 and not view._scanning:
+                break
+        self.assertEqual(view._data["file_count"], 55)
+        self.assertEqual(view._sidebar_scroll.verticalScrollBar().maximum(), 0)
+        self.assertTrue(view._next.isEnabled())
+        view._next.click()
+        _pump(200)
+        self.assertEqual(view._offset, 48)
+        view._search_edit.setText("Glitch")
+        _pump(350)
+        self.assertEqual(view._grid.count(), 1)
+        self.assertEqual(view._offset, 0)
+        view._choose_base(view._base_combo.findData("Shinano"))
+        _pump(150)
+        view._grid.setCurrentRow(0)
+        _pump(200)
+        self.assertEqual(view._variants.count(), 2)
+        view._btn_stage.click()
+        self.assertEqual(self.state.staged_resources[-1]["path"], str(folder / "Glitch_Shinano.unitypackage"))
+        view._show_extras.click()
+        _pump(100)
+        self.assertEqual(view._selected_item["name"], "Glitch.jpg")
+        view._search_edit.setText("no results here")
+        _pump(350)
+        self.assertFalse(view._btn_stage.isEnabled())
+        self.assertIsNone(view._selected_item)
+
     def test_update_dialog_states(self) -> None:
         dlg = UpdateDialog(self.state, auto_check=False)
         dlg.apply_check_result({

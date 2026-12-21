@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import lru_cache
 import hashlib
+import json
+import threading
+import zipfile
 import os
 from pathlib import Path
 import re
@@ -10,6 +14,7 @@ import struct
 import tarfile
 from urllib.parse import quote
 
+from .catalog_groups import classify, infer_bases, group_items
 from .paths import (
     ALLOWED_IMAGE_EXTS,
     MediaAllowlist,
@@ -30,6 +35,11 @@ ALL_CATEGORIES = ["全部", *CATEGORY_ORDER]
 
 SCAN_EXTS = {
     ".unitypackage": ("unitypackage", "unitypackage"),
+    ".zip": ("archive", "archive"),
+    ".7z": ("archive", "info"),
+    ".rar": ("archive", "info"),
+    ".vrm": ("avatar", "info"),
+    ".anim": ("animation", "info"),
     ".obj": ("mesh", "mesh"),
     ".fbx": ("mesh", "mesh"),
     ".prefab": ("prefab", "prefab"),
@@ -57,24 +67,21 @@ _CATEGORY_ALIASES = {
 
 _INFER_RULES = [
     ("面捕", re.compile(r"面捕|face[ _-]?tracking", re.I)),
-    ("头发", re.compile(r"发型|髪型|ヘア|(?<![a-z])hair(?![a-z])", re.I)),
-    ("衣服", re.compile(r"衣服|衣装|服装|ワンピース|(?<![a-z])(?:dress|outfit|clothing|skirt|coat|jacket|shirt|uniform)(?![a-z])", re.I)),
+    ("头发", re.compile(r"头发|发型|髪型|ヘア|(?<![a-z])hair(?![a-z])", re.I)),
+    ("衣服", re.compile(r"衣服|衣装|服装|水着|衣裙|ワンピース|(?<![a-z])(?:dress|outfit|clothes|swimsuit|stockings|clothing|skirt|coat|jacket|shirt|uniform)(?![a-z])", re.I)),
     ("材质", re.compile(r"妆容|贴图|纹理|メイク|(?<![a-z])(?:makeup|texture|matcap|shader)(?![a-z])", re.I)),
     ("配饰", re.compile(r"配饰|饰品|アクセサリー|(?<![a-z])(?:accessor(?:y|ies)|hat|glasses|ribbon|earring|choker)(?![a-z])", re.I)),
     ("道具", re.compile(r"道具|ギミック|(?<![a-z])(?:prop|gimmick)(?![a-z])", re.I)),
     ("插件", re.compile(r"插件|(?<![a-z])plugin(?![a-z])", re.I)),
     ("动作", re.compile(r"动作|姿势|(?<![a-z])(?:animation|pose|emote)(?![a-z])", re.I)),
     ("音效", re.compile(r"音效|効果音|(?<![a-z])sfx(?![a-z])", re.I)),
-    ("素体", re.compile(r"素体|オリジナル\s*3dモデル|(?<![a-z])avatar[ _-]?base(?![a-z])", re.I)),
+    ("素体", re.compile(r"素体|本体|オリジナル\s*3dモデル|(?<![a-z])avatar[ _-]?base(?![a-z])", re.I)),
 ]
 
-_KNOWN_BASE_HINTS = [
-    "Manuka", "Shinano", "Lime", "Kikyo", "Selestia", "Rindo", "Karin",
-    "Chiffon", "Mafuyu", "Moe", "Rurune", "Milltina", "Kipfel", "Chocolat", "Maya",
-]
-
+_INDEX_VERSION = 2
+_WRITE_LOCK = threading.Lock()
 _COMPANION_COVER_NAMES = ("preview.png", "cover.png", "thumb.png", "thumbnail.png", "preview.jpg", "cover.jpg")
-_SKIP_SCAN_DIRS = {".git", "Library", "Temp", "Obj", "Logs", "__pycache__", "node_modules"}
+_SKIP_SCAN_DIRS = {".git", "Library", "Temp", "Obj", "Logs", "__pycache__", "node_modules", "AvatarAssemblerImportStaging", "AvatarAssemblerJobs"}
 
 
 def normalize_category(raw: str | None) -> str:
@@ -88,20 +95,14 @@ def normalize_category(raw: str | None) -> str:
 def infer_category(name: str, kind: str, declared: str | None = None) -> str:
     if declared and str(declared).strip():
         return normalize_category(declared)
+    if kind == "animation":
+        return "动作"
     if kind == "plugin":
         return "插件"
     for cat, regex in _INFER_RULES:
         if regex.search(name or ""):
             return cat
     return "未分类"
-
-
-def infer_bases(text: str) -> list[str]:
-    found: list[str] = []
-    for base in _KNOWN_BASE_HINTS:
-        if re.search(rf"(?<![a-z]){re.escape(base)}(?![a-z])", text, re.I):
-            found.append(base)
-    return found
 
 
 def _media_url(path: Path) -> str:
@@ -113,117 +114,123 @@ def _library_path() -> Path:
 
 
 def _load_library() -> dict:
-    doc = read_json_safe(_library_path(), None)
-    if isinstance(doc, dict) and isinstance(doc.get("directories"), list) and isinstance(doc.get("items"), list):
-        return doc
-    return {"format": "avatar-workbench-desktop-library-v1", "directories": [], "items": []}
+    # This app owns library.json. Large legitimate libraries exceed the 8 MiB
+    # limit used for external documents. Never silently overwrite a failed read.
+    try:
+        with _library_path().open("r", encoding="utf-8-sig") as stream:
+            doc = json.load(stream)
+    except FileNotFoundError:
+        return {"format": "avatar-workbench-desktop-library-v1", "directories": [], "items": []}
+    if not (isinstance(doc, dict) and isinstance(doc.get("directories"), list) and isinstance(doc.get("items"), list)):
+        raise ValueError("素材索引格式无效，原索引已保留")
+    return doc
 
 
 def _save_library(doc: dict) -> None:
     atomic_write_json(_library_path(), doc)
+    _index.cache_clear()
 
 
-def _find_companion_thumbnail(asset_path: Path) -> Path | None:
-    if asset_path.suffix.lower() in ALLOWED_IMAGE_EXTS:
-        return asset_path
-    parent = asset_path.parent
-    stem_low = asset_path.stem.lower()
-    for ext in (".png", ".jpg", ".jpeg", ".webp"):
-        exact = parent / (asset_path.stem + ext)
-        if exact.is_file():
-            return exact
-    for cname in _COMPANION_COVER_NAMES:
-        cand = parent / cname
-        if cand.is_file():
-            return cand
+def _walk(folder: Path, recursive: bool, errors: list[str]):
     try:
-        for sib in parent.iterdir():
-            if sib.is_file() and sib.suffix.lower() in ALLOWED_IMAGE_EXTS and stem_low in sib.stem.lower():
-                return sib
-    except OSError:
-        pass
-    return None
+        with os.scandir(folder) as entries:
+            files = sorted(entries, key=lambda entry: entry.name)
+    except OSError as exc:
+        errors.append(str(exc))
+        return
+    subdirs = []
+    assets = []
+    for entry in files:
+        try:
+            if entry.is_dir(follow_symlinks=False):
+                if recursive and entry.name not in _SKIP_SCAN_DIRS and not (hasattr(entry, "is_junction") and entry.is_junction()):
+                    subdirs.append(Path(entry.path))
+            elif os.path.splitext(entry.name)[1].lower() in SCAN_EXTS and entry.is_file(follow_symlinks=False):
+                assets.append(entry)
+        except OSError as exc:
+            errors.append(str(exc))
+    yield folder, assets
+    for child in subdirs:
+        yield from _walk(child, True, errors)
 
 
 def _item_id(path_str: str) -> str:
     return hashlib.sha256(normalize_path_key(path_str).encode("utf-8")).hexdigest()[:16]
 
 
-def scan_directory(directory_path: str, allowlist: MediaAllowlist, *, recursive: bool = True, max_items: int = 2000) -> dict:
-    root = Path(directory_path)
+def scan_directory(directory_path: str, allowlist: MediaAllowlist, *, recursive: bool = True,
+                   max_items: int | None = None, progress=None) -> dict:
+    root = Path(directory_path).resolve()
     if not root.is_dir():
         raise FileNotFoundError(f"目录不存在: {root}")
-    root_resolved = root.resolve()
-    allowlist.add_root(root_resolved)
-    dir_id = _item_id(str(root_resolved))
-    scanned_items: list[dict] = []
-
-    walker = os.walk(root_resolved) if recursive else [(str(root_resolved), [], [e.name for e in root_resolved.iterdir() if e.is_file()])]
-    for folder, dirs, files in walker:
-        dirs[:] = [d for d in sorted(dirs) if d not in _SKIP_SCAN_DIRS]
-        for fname in sorted(files):
-            if len(scanned_items) >= max_items:
+    allowlist.add_root(root)
+    dir_id = _item_id(str(root))
+    scanned_items = []
+    errors = []
+    truncated = False
+    model_folder = bool(re.fullmatch(r"模型(?:\d+件)?|素体|本体|avatars?", root.name, re.I))
+    for folder, entries in _walk(root, recursive, errors):
+        images = {e.name.casefold(): e.path for e in entries if os.path.splitext(e.name)[1].lower() in ALLOWED_IMAGE_EXTS}
+        cover = next((images[n] for n in _COMPANION_COVER_NAMES if n in images), None)
+        if not cover:
+            cover = next((p for n, p in images.items() if re.fullmatch(r"[a-f0-9-]{32,36}\.(png|jpe?g)", n)), None)
+        for entry in entries:
+            if max_items is not None and len(scanned_items) >= max_items:
+                truncated = True
                 break
-            fp = Path(folder) / fname
+            fp = Path(entry.path)
             ext = fp.suffix.lower()
-            spec = SCAN_EXTS.get(ext)
-            if not spec:
-                continue
-            kind, preview_kind = spec
+            kind, preview_kind = SCAN_EXTS[ext]
             try:
-                st = fp.stat()
-                size_bytes = st.st_size
+                st = entry.stat(follow_symlinks=False)
                 mtime = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(timespec="seconds")
-            except OSError:
+            except (OSError, ValueError, OverflowError) as exc:
+                errors.append(str(exc))
                 continue
-            thumb = _find_companion_thumbnail(fp)
-            if thumb is None and ext == ".unitypackage" and size_bytes <= 256 * 1024 * 1024:
-                thumb = _extract_first_unitypackage_preview(fp, size_bytes, st.st_mtime, allowlist)
-            if thumb:
-                allowlist.add_root(thumb.parent)
-            rel_hint = str(fp.relative_to(root_resolved))
+            thumb = entry.path if kind == "image" else None
+            if images and not thumb:
+                stem = fp.stem.casefold()
+                thumb = next((images[stem + x] for x in (".png", ".jpg", ".jpeg", ".webp") if stem + x in images), cover)
+            # Keep tiny package previews cheap. Large packages are opened on demand.
+            if not thumb and ext == ".unitypackage" and st.st_size <= 256 * 1024:
+                thumb = _extract_first_unitypackage_preview(fp, st.st_size, st.st_mtime, allowlist)
+            relative = fp.relative_to(root)
+            rel_hint = str(relative)
+            category = infer_category(rel_hint, kind)
+            if category == "未分类" and not model_folder:
+                category = infer_category(root.name, kind)
+            category, bases = classify(fp, relative, category, model_folder=model_folder)
             scanned_items.append({
-                "id": _item_id(str(fp)),
-                "name": fp.name,
-                "path": str(fp),
-                "kind": kind,
-                "ext": ext,
-                "category": infer_category(rel_hint, kind),
-                "bases": infer_bases(rel_hint),
-                "size_bytes": size_bytes,
-                "mtime": mtime,
-                "thumbnail_path": str(thumb) if thumb else None,
-                "preview_kind": preview_kind,
-                "source_id": dir_id,
-                "source_name": root_resolved.name or str(root_resolved),
-                "origin_source": "desktop_scan",
-                "note": rel_hint if rel_hint != fp.name else "",
+                "id": _item_id(entry.path), "name": entry.name, "path": entry.path,
+                "kind": kind, "ext": ext, "category": category, "bases": bases,
+                "size_bytes": st.st_size, "mtime": mtime, "thumbnail_path": str(thumb) if thumb else None,
+                "preview_kind": preview_kind, "source_id": dir_id, "source_name": root.name or str(root),
+                "origin_source": "desktop_scan", "note": rel_hint if rel_hint != entry.name else "",
             })
-
-    now = utc_now_iso()
-    lib = _load_library()
-    dir_rec = {
-        "id": dir_id,
-        "path": str(root_resolved),
-        "name": root_resolved.name or str(root_resolved),
-        "count": len(scanned_items),
-        "origin": "desktop",
-        "scanned_at": now,
-    }
-    lib["directories"] = [d for d in lib["directories"] if d.get("id") != dir_id]
-    lib["directories"].append(dir_rec)
-    lib["items"] = [it for it in lib["items"] if it.get("source_id") != dir_id]
-    lib["items"].extend(scanned_items)
-    _save_library(lib)
-
-    return {
-        "directory": dir_rec,
-        "added_items": len(scanned_items),
-        "total_items": len(lib["items"]),
-    }
+            if progress and len(scanned_items) % 250 == 0:
+                progress(len(scanned_items))
+        if truncated:
+            break
+    if errors and not scanned_items:
+        raise OSError(errors[0])
+    dir_rec = {"id": dir_id, "path": str(root), "name": root.name or str(root),
+               "count": len(scanned_items), "origin": "desktop", "index_version": _INDEX_VERSION,
+               "scanned_at": utc_now_iso(), "truncated": truncated, "skipped": len(errors)}
+    with _WRITE_LOCK:
+        lib = _load_library()
+        lib["directories"] = [d for d in lib["directories"] if d.get("id") != dir_id] + [dir_rec]
+        lib["items"] = [it for it in lib["items"] if it.get("source_id") != dir_id]
+        lib["items"].extend(scanned_items)
+        _save_library(lib)
+    return {"directory": dir_rec, "added_items": len(scanned_items), "total_items": len(lib["items"])}
 
 
 def remove_directory(directory_id: str) -> dict:
+    with _WRITE_LOCK:
+        return _remove_directory(directory_id)
+
+
+def _remove_directory(directory_id: str) -> dict:
     lib = _load_library()
     before = len(lib["directories"])
     lib["directories"] = [d for d in lib["directories"] if d.get("id") != directory_id]
@@ -297,104 +304,99 @@ def _load_sources_json_items(project_path: str | None, allowlist: MediaAllowlist
     return dirs_out, items_out
 
 
-def query_catalog(
-    project_path: str | None,
-    allowlist: MediaAllowlist,
-    *,
-    query: str = "",
-    category: str = "",
-    base: str = "",
-    source_id: str = "",
-    offset: int = 0,
-    limit: int = 60,
-) -> dict:
+def _stamp(path: Path):
+    try:
+        st = path.stat()
+        return (path, st.st_mtime_ns, st.st_size)
+    except FileNotFoundError:
+        return (path, None, None)
+
+
+def _search_text(row: dict) -> str:
+    # A collection named after four bases is not evidence that every item fits
+    # all four. Keep explicit per-file matches and searchable product directories.
+    path = row["path"]
+    if "合集" in path:
+        path = "/".join(p for p in Path(path).parts if "合集" not in p)
+    return " ".join([row["name"], path, row["category"], row.get("display_name", ""),
+                     row.get("note", "") if row["origin_source"] != "desktop_scan" else "", *row["bases"]]).casefold()
+
+
+@lru_cache(maxsize=2)
+def _index(library_stamp, sources_stamp, project_path, allowlist, grouped):
     lib = _load_library()
-    directories: list[dict] = []
-    for d in lib["directories"]:
-        if d.get("path") and Path(d["path"]).is_dir():
-            allowlist.add_root(d["path"])
-        directories.append(dict(d))
-
-    all_items: list[dict] = []
-    seen_ids: set[str] = set()
-    for it in lib["items"]:
-        iid = str(it.get("id") or "")
-        if iid in seen_ids:
-            continue
-        seen_ids.add(iid)
-        thumb = it.get("thumbnail_path")
-        row = dict(it)
-        if thumb and Path(thumb).is_file():
-            allowlist.add_root(Path(thumb).parent)
-            row["thumbnail_url"] = _media_url(Path(thumb))
-        else:
-            row["thumbnail_url"] = None
-        all_items.append(row)
-
+    dirs = [dict(d, needs_rescan=d.get("index_version") != _INDEX_VERSION) for d in lib["directories"]]
+    for d in dirs:
+        allowlist.add_root(d.get("path"))
+    allowlist.add_root(get_desktop_data_root() / "cache" / "unitypackage_previews")
     src_dirs, src_items = _load_sources_json_items(project_path, allowlist)
-    existing_dir_ids = {d.get("id") for d in directories}
-    for sd in src_dirs:
-        if sd["id"] not in existing_dir_ids:
-            directories.append(sd)
-    for si in src_items:
-        if si["id"] in seen_ids:
-            continue
-        seen_ids.add(si["id"])
-        si["thumbnail_url"] = _media_url(Path(si["thumbnail_path"])) if si.get("thumbnail_path") else None
-        all_items.append(si)
+    existing = {d["id"] for d in dirs}
+    dirs.extend(d for d in src_dirs if d["id"] not in existing)
+    unique = {}
+    for row in lib["items"] + src_items:
+        unique.setdefault(row["id"], row)
+    rows = list(unique.values())
+    if grouped:
+        rows = group_items(rows)
+    counts = dict.fromkeys(ALL_CATEGORIES, 0)
+    counts["全部"] = len(rows)
+    bases = set()
+    search = []
+    for row in rows:
+        cat = row["category"]
+        counts[cat] = counts.get(cat, 0) + 1
+        bases.update(row["bases"])
+        text = _search_text(row)
+        if "variants" in row:
+            text += " " + " ".join(_search_text(v) for v in row["variants"] if v["id"] != row["id"])
+        search.append((row, text))
+    return dirs, counts, sorted(bases), search, len(unique)
 
-    # Aggregate counts & bases across all items before filtering
-    category_counts: dict[str, int] = {cat: 0 for cat in ALL_CATEGORIES}
-    category_counts["全部"] = len(all_items)
-    base_set: set[str] = set()
-    for it in all_items:
-        cat = str(it.get("category") or "未分类")
-        category_counts[cat] = category_counts.get(cat, 0) + 1
-        for b in (it.get("bases") or []):
-            if str(b).strip():
-                base_set.add(str(b).strip())
 
-    q = query.strip().lower()
-    cat_filter = category.strip()
-    if cat_filter == "全部":
-        cat_filter = ""
-    base_filter = base.strip().lower()
-    src_filter = source_id.strip()
-
-    filtered: list[dict] = []
-    for it in all_items:
-        if cat_filter and str(it.get("category") or "未分类") != cat_filter:
-            continue
-        if src_filter and str(it.get("source_id") or "") != src_filter:
-            continue
-        if base_filter:
-            item_bases = [str(b).lower() for b in (it.get("bases") or [])]
-            if base_filter not in item_bases and base_filter not in str(it.get("name") or "").lower():
-                continue
-        if q:
-            hay = " ".join([
-                str(it.get("name") or ""),
-                str(it.get("path") or ""),
-                str(it.get("category") or ""),
-                str(it.get("note") or ""),
-                " ".join(str(b) for b in (it.get("bases") or [])),
-            ]).lower()
-            if q not in hay:
-                continue
-        filtered.append(it)
-
+def query_catalog(project_path: str | None, allowlist: MediaAllowlist, *, query: str = "", category: str = "",
+                  base: str = "", source_id: str = "", offset: int = 0, limit: int = 60, grouped: bool = True) -> dict:
+    src = _stamp(get_editor_dir(project_path) / "sources.json") if project_path else None
+    dirs, counts, bases, search, file_count = _index(_stamp(_library_path()), src, project_path, allowlist, grouped)
+    tokens = query.casefold().split()
+    cat = category.strip()
+    base = base.strip().casefold()
+    canonical = next((b for b in bases if b.casefold() == base), base)
     offset = max(0, int(offset))
     limit = max(1, min(200, int(limit)))
-    return {
-        "total": len(filtered),
-        "offset": offset,
-        "limit": limit,
-        "categories": ALL_CATEGORIES,
-        "category_counts": category_counts,
-        "bases": sorted(base_set),
-        "directories": directories,
-        "items": filtered[offset:offset + limit],
-    }
+    matches = []
+    for row, text in search:
+        if cat and cat != "全部" and row["category"] != cat:
+            continue
+        if source_id and row["source_id"] != source_id:
+            continue
+        if canonical and canonical not in row["bases"]:
+            continue
+        if tokens and not all(t in text for t in tokens):
+            continue
+        matches.append(row)
+    if offset >= len(matches):
+        offset = max(0, (len(matches) - 1) // limit) * limit
+    page = []
+    for row in matches[offset:offset+limit]:
+        current = row.copy()
+        if "variants" in row:
+            options = [v for v in row["variants"][:row["primary_count"]] if not canonical or canonical in v["bases"]]
+            if tokens:
+                def score(v):
+                    title = (v["name"] + " " + " ".join(v["bases"])).casefold()
+                    return (sum(t in title for t in tokens), v["kind"] != "image")
+                best = max(options, key=score)
+            else:
+                best = options[0]
+            current.update(best)
+            for field in ("bases", "category", "thumbnail_path"):
+                current[field] = row[field]
+        thumb = current.get("thumbnail_path")
+        current["thumbnail_url"] = _media_url(Path(thumb)) if thumb else None
+        page.append(current)
+    return {"total": len(matches), "file_count": file_count, "offset": offset, "limit": limit,
+            "categories": ALL_CATEGORIES, "category_counts": counts.copy(), "bases": list(bases),
+            "directories": list(dirs), "items": page}
 
 
 def _sha256_file(path: Path) -> str:
@@ -470,8 +472,12 @@ def _extract_first_unitypackage_preview(path: Path, size_bytes: int, mtime: floa
                 allowlist.add_root(cache_dir)
                 return existing
         with tarfile.open(path, "r:*") as tf:
-            for member in tf.getmembers():
-                if not member.isfile() or member.size <= 0 or member.size > 4 * 1024 * 1024:
+            for member in tf:
+                if member.offset_data > 4 * 1024 * 1024:
+                    break
+                if member.size > 4 * 1024 * 1024:
+                    break
+                if not member.isfile() or member.size <= 0:
                     continue
                 parts = member.name.strip("./").split("/")
                 if len(parts) < 2 or parts[-1] != "preview.png":
@@ -504,7 +510,7 @@ def _inspect_unitypackage(path: Path, sha256: str, allowlist: MediaAllowlist) ->
     allowlist.add_root(cache_dir)
 
     with tarfile.open(path, "r:*") as tf:
-        for member in tf.getmembers():
+        for member in tf:
             entry_count += 1
             parts = member.name.strip("./").split("/")
             if len(parts) < 2 or not member.isfile():
@@ -584,7 +590,7 @@ def inspect_asset(path_str: str, allowlist: MediaAllowlist) -> dict:
         raise FileNotFoundError(f"素材文件不存在: {p}")
     ext = p.suffix.lower()
     st = p.stat()
-    sha = _sha256_file(p) if st.st_size <= 64 * 1024 * 1024 else ""
+    sha = _sha256_file(p) if ext != ".zip" and st.st_size <= 64 * 1024 * 1024 else ""
     spec = SCAN_EXTS.get(ext, ("other", "info"))
     _, preview_kind = spec
     result: dict = {
@@ -599,6 +605,11 @@ def inspect_asset(path_str: str, allowlist: MediaAllowlist) -> dict:
         allowlist.add_root(p.parent)
         w, h = _read_image_dims(p.read_bytes()) if st.st_size <= 24 * 1024 * 1024 else (0, 0)
         result["image"] = {"width": w, "height": h, "url": _media_url(p), "path": str(p)}
+    elif ext == ".zip":
+        with zipfile.ZipFile(p) as z:
+            paths = [n for n in z.namelist() if not n.endswith("/")]
+        paths.sort(key=lambda n: Path(n).suffix.lower() not in (".unitypackage", ".fbx", ".vrm"))
+        result["archive"] = {"asset_count": len(paths), "sample_paths": paths[:60]}
     elif ext == ".unitypackage":
         result["unitypackage"] = _inspect_unitypackage(p, sha or hashlib.sha256(str(p).encode()).hexdigest(), allowlist)
     elif ext == ".prefab":

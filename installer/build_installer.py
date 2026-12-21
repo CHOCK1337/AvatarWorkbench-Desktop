@@ -497,10 +497,10 @@ def write_update_manifest(output_dir: Path, record: dict, release_date: str) -> 
     exe_name = record["file"]
     notes = (
         f"## Avatar Workbench Desktop v{ver}\n\n"
-        "- 桌面版迁至独立仓库。首次从原仓库版本迁移，请手动安装到原目录。\n"
-        "- BOOTH 衣装日报优先读取工作台云端，主站不可用或期次落后时尝试 Loliice，离线保留缓存。\n"
-        "- 可在商品卡上切换配色和配件图，将商品链接加入改模需求。\n"
-        "- 首页换成 Salt 三套 Unity 实拍，修复从素材库送去圈选时生成重复草稿的问题。"
+        "- 素材库自动重扫旧目录，取消 2,000 项截断，补充 ZIP、VRM 和素体识别。\n"
+        "- 同款多素体适配合并展示，可选择具体文件加入改模需求，也可切回逐文件浏览。\n"
+        "- 支持输入素体名、分页和重新扫描，缩略图异步加载。\n"
+        "- 原插件仓库的桌面版用户首次迁移仍需手动安装到原目录。"
     )
     payload = {
         "format": "avatar-workbench-update-manifest-v1",
