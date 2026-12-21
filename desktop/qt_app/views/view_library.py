@@ -524,6 +524,8 @@ class LibraryView(QWidget):
             if current.get("id") == d["id"]:
                 self._dirs.setCurrentIndex(self._dirs.count()-1)
         self._dirs.setPlaceholderText("未扫描目录")
+        if dirs and self._dirs.currentIndex() < 0:
+            self._dirs.setCurrentIndex(0)
         self._dirs.blockSignals(False)
         self._directory_changed()
 

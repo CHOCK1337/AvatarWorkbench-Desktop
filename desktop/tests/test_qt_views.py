@@ -347,6 +347,28 @@ class QtViewsTest(unittest.TestCase):
         self.assertTrue(Path(pkg_item["thumbnail_path"]).is_file())
         self.assertIsNotNone(lib.viewer3d._mesh)
 
+    def test_first_scan_selects_directory_and_enables_rescan(self) -> None:
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QFileDialog
+        view = LibraryView(self.state)
+        self.addCleanup(view.close)
+        view.on_activated()
+        _pump(180)
+        self.assertFalse(view._rescan.isEnabled())
+        with patch.object(QFileDialog, "getExistingDirectory", return_value=str(self.assets)):
+            view._scan.click()
+        for _ in range(60):
+            _pump(25)
+            if view._rescan.isEnabled():
+                break
+        self.assertTrue(view._rescan.isEnabled())
+        self.assertEqual(view._dirs.currentData()["path"], str(self.assets.resolve()))
+        self.assertTrue(view._remove.isEnabled())
+        view._remove.click()
+        _pump(200)
+        self.assertEqual(view._dirs.count(), 0)
+        self.assertTrue(self.obj_path.is_file())
+
     def test_library_migrate_filter_and_stage_exact_adaptation(self) -> None:
         from services import catalog_service as catalog
         folder = self.assets / "衣服" / "7042776Glitch"
