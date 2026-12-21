@@ -8,6 +8,7 @@ from typing import Callable
 
 from PySide6.QtCore import QObject, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
+from .antigravity import ManagedRun
 
 from services import ops_service, updater_service
 from services.paths import (
@@ -30,6 +31,7 @@ class AppState(QObject):
     annotate_image_requested = Signal(str)
     update_status_changed = Signal(str, object)
     request_app_quit = Signal()
+    managed_changed = Signal()
 
     def __init__(
         self,
@@ -51,6 +53,7 @@ class AppState(QObject):
         self.active_project: str | None = None
         self.staged_resources: list[dict] = []
         self.staged_booth_refs: list[dict] = []
+        self._managed = {}
 
         self.app_version = updater_service.get_current_version(self.app_root, cli_override=app_version)
         env_feed = os.environ.get("AW_UPDATE_FEED_URL", "").strip()
@@ -62,6 +65,26 @@ class AppState(QObject):
         self._release_mutex_fn = release_mutex_fn
 
         self.refresh_projects(default_project=default_project)
+
+    def managed(self, project=None):
+        path = project or self.active_project
+        return self._managed.get(normalize_path_key(str(path))) if path else None
+
+    def start_managed(self, project, entry):
+        prev = self.managed(project)
+        if prev and prev.running:
+            raise ValueError("已有托管任务，请先查看原任务。")
+        job = ManagedRun(self, project, entry)
+        try:
+            job.begin()
+        except (ValueError, OSError):
+            job.deleteLater()
+            raise
+        if prev:
+            prev.deleteLater()
+        self._managed[normalize_path_key(str(project))] = job
+        job.changed.connect(self.managed_changed)
+        self.managed_changed.emit()
 
     def refresh_projects(self, *, default_project: str | None = None) -> list[dict]:
         listing = ops_service.list_projects(self.editions, default_project=default_project)

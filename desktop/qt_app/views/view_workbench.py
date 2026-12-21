@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+import time
 
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QPixmap
@@ -23,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from services import workbench_service
+from services import antigravity_session as policy, quick_start, workbench_service
 from ..icons import get_emblem_pixmap, get_icon
 from ..state import AppState
 from ..theme import COLORS
@@ -204,6 +205,8 @@ class WorkbenchView(QWidget):
         self._splitter.setSizes([860, 352])
 
         self.state.active_project_changed.connect(lambda _p: self.refresh())
+        self.state.active_project_changed.connect(lambda _p: self._update_monitor())
+        self.state.managed_changed.connect(self._update_monitor)
         self.state.staging_changed.connect(lambda _r, _b: self._rebuild_attached_chips())
         self.state.annotate_image_requested.connect(self.load_image_for_annotation)
 
@@ -458,6 +461,25 @@ class WorkbenchView(QWidget):
         self._lease_detail.setWordWrap(True)
         lay.addWidget(self._lease_detail)
 
+        self._monitor = QWidget()
+        row = QHBoxLayout(self._monitor)
+        row.setContentsMargins(0, 0, 0, 0)
+        self._run_status = QLabel()
+        self._run_status.setTextFormat(Qt.PlainText)
+        self._run_status.setWordWrap(True)
+        self._run_status.setMinimumWidth(1)
+        self._run_detail = QPushButton("记录")
+        self._run_detail.setProperty("compact", "true")
+        self._run_detail.clicked.connect(self._show_run)
+        self._stop_run = QPushButton("停止")
+        self._stop_run.setProperty("compact", "true")
+        self._stop_run.clicked.connect(self._cancel_run)
+        row.addWidget(self._run_status, 1)
+        row.addWidget(self._run_detail)
+        row.addWidget(self._stop_run)
+        lay.addWidget(self._monitor)
+        self._update_monitor()
+
         btns = QHBoxLayout()
         btns.setSpacing(6)
         b_take = QPushButton("我来操作")
@@ -477,6 +499,97 @@ class WorkbenchView(QWidget):
         btns.addWidget(b_force)
         lay.addLayout(btns)
         return panel
+
+    def _update_monitor(self):
+        job = self.state.managed()
+        self._monitor.setVisible(bool(job))
+        if not job:
+            return
+        seconds = int(time.monotonic() - job.started)
+        tag = f"托管中 {seconds//60:02}:{seconds%60:02}" if job.running else "托管结束"
+        if job.pending:
+            left = max(0, int(next(iter(job.pending.values()))[2] - time.monotonic()))
+            text = f"等待授权 · {left} 秒后跳过"
+        else:
+            text = job.status[:25]
+        self._run_status.setText(f"{tag} · {job.fid[:7]}\n{text}")
+        self._run_status.setToolTip(job.status)
+        self._run_detail.setText("审阅" if job.pending else "记录")
+        self._stop_run.setVisible(job.running)
+
+    def _cancel_run(self):
+        job = self.state.managed()
+        if job:
+            job.stop()
+
+    def _show_run(self):
+        job = self.state.managed()
+        if not job:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"Antigravity · {job.project.name} · {job.fid[:7]}")
+        dialog.resize(650, 470)
+        layout = QVBoxLayout(dialog)
+        label = QLabel()
+        label.setTextFormat(Qt.PlainText)
+        layout.addWidget(label)
+        view = QPlainTextEdit()
+        view.setReadOnly(True)
+        layout.addWidget(view)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        row.addStretch(1)
+        decline, allow, close = QPushButton("跳过本次"), QPushButton("仅允许这一次"), QPushButton("关闭")
+        for button in (decline, allow, close):
+            button.setAutoDefault(False)
+            row.addWidget(button)
+        close.clicked.connect(dialog.accept)
+        close.setDefault(True)
+        # Pin the review to one request, even if more arrive while the dialog is open.
+        num = next(iter(job.pending), None)
+        def render():
+            pending = job.pending.get(num)
+            for button in (decline, allow):
+                button.setVisible(bool(pending))
+            if pending:
+                call, options, deadline = pending
+                allow.setEnabled(bool(policy.option(options, "allow_once")))
+                label.setText(f"核对具体操作后再授权 · {max(0, int(deadline - time.monotonic()))} 秒后跳过")
+                details = policy.permission_detail(call)
+            else:
+                label.setText(f"本次允许 {job.allowed} 项 · 跳过 {job.skipped} 项 · 记录仅保留到本次工作台关闭或下次托管")
+                details = "\n".join(job.log) + "\n\n" + job.answer
+            if details != view.toPlainText():
+                view.setPlainText(details)
+        def respond(ok):
+            job.decide(num, ok)
+            dialog.accept()
+        allow.clicked.connect(lambda: respond(True))
+        decline.clicked.connect(lambda: respond(False))
+        render()
+        job.changed.connect(render)
+        try:
+            dialog.exec()
+        finally:
+            job.changed.disconnect(render)
+            dialog.deleteLater()
+
+    def _start_run(self, entry):
+        project = self.state.active_project
+        if not project:
+            return
+        if self.state.managed(project) and self.state.managed(project).running:
+            self._show_run()
+            return
+        if QMessageBox.question(self, "托管运行", f"将 {entry['id'][:7]} 发送到 {Path(project).name} 的 Antigravity。"
+                "请确认原窗口已停止处理此需求。\n\n允许工程内编辑，优先使用沙箱自动模式，"
+                "按需读取插件说明和所选素材。其他授权 90 秒后跳过。运行期间请保持工作台打开。",
+                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+            return
+        try:
+            self.state.start_managed(project, entry)
+        except (ValueError, OSError) as exc:
+            self.state.notify(str(exc), "warn")
 
     def _build_finish_check_panel(self) -> QFrame:
         card = QFrame()
@@ -783,7 +896,11 @@ class WorkbenchView(QWidget):
             top.addWidget(ts)
             cl.addLayout(top)
 
-            msg = QLabel(str(f.get("message") or "(无文字描述)"))
+            expanded = fid in self._expanded_ids
+            text = str(f.get("message") or "(无文字描述)")
+            short = f.get("host") == "antigravity" and (len(text) > 72 or "\n" in text)
+            msg = QLabel(text.splitlines()[0][:65] + "…" if short and not expanded else text)
+            msg.setTextFormat(Qt.PlainText)
             msg.setWordWrap(True)
             msg.setStyleSheet(f"color: {COLORS['text']}; font-size: 13px; border: none; background: transparent;")
             cl.addWidget(msg)
@@ -808,9 +925,15 @@ class WorkbenchView(QWidget):
                     cl.addWidget(thumb_btn)
 
             meta_parts: list[str] = []
-            if f.get("host"):
+            assets = f.get("selected_resources") or []
+            if f.get("host") == "antigravity":
+                body = next((r.get("name") for r in assets if r.get("category") == "素体"), "")
+                meta_parts.append(f"{Path(body).stem[:20]} · {len(assets)} 份素材" if body else
+                                  f"{len(assets)} 份素材" if assets else "补充需求")
+                meta_parts.append(fid[:7])
+            elif f.get("host"):
                 meta_parts.append(f"宿主: {f['host']}")
-            if f.get("fit_mode"):
+            if f.get("fit_mode") and (f.get("host") != "antigravity" or expanded):
                 raw_fm = str(f["fit_mode"])
                 meta_parts.append(f"适配: {FIT_MODE_LABELS.get(raw_fm, raw_fm)}")
             pr = f.get("pixel_rect")
@@ -820,13 +943,14 @@ class WorkbenchView(QWidget):
                 meta_parts.append(f"框: {pr.get('x', 0)},{pr.get('y', 0)} {w}×{h}")
             if meta_parts:
                 ml = QLabel(" · ".join(meta_parts))
+                ml.setTextFormat(Qt.PlainText)
                 ml.setWordWrap(True)
                 ml.setStyleSheet(f"color: {COLORS['faint']}; font-size: 12px; border: none; background: transparent;")
                 cl.addWidget(ml)
 
-            expanded = fid in self._expanded_ids
             if expanded and f.get("reply"):
                 rl = QLabel(str(f["reply"]))
+                rl.setTextFormat(Qt.PlainText)
                 rl.setWordWrap(True)
                 rl.setStyleSheet(
                     f"background: {COLORS['control']}; border-left: 2px solid {COLORS['ok']}; "
@@ -835,14 +959,22 @@ class WorkbenchView(QWidget):
                 cl.addWidget(rl)
             if expanded and f.get("notice"):
                 nl = QLabel(str(f["notice"]))
+                nl.setTextFormat(Qt.PlainText)
                 nl.setWordWrap(True)
                 nl.setStyleSheet(f"color: {COLORS['faint']}; font-size: 12px; border: none; background: transparent;")
                 cl.addWidget(nl)
 
             act = QHBoxLayout()
             act.addStretch(1)
-            if f.get("reply") or f.get("notice"):
-                btn_tog = QPushButton("收起详情" if expanded else "展开回复")
+            if (f.get("host") == "antigravity" and f.get("status") == "waiting_antigravity"
+                    and not f.get("execution_started") and not f.get("stale_relative_to_current")
+                    and "antigravity" in self.state.editions):
+                manage = QPushButton("托管运行")
+                manage.setProperty("compact", "true")
+                manage.clicked.connect(lambda _c, entry=f: self._start_run(entry))
+                act.addWidget(manage)
+            if short or f.get("reply") or f.get("notice"):
+                btn_tog = QPushButton("收起详情" if expanded else "展开详情" if short else "展开回复")
                 btn_tog.setProperty("variant", "ghost")
                 btn_tog.setProperty("compact", "true")
                 btn_tog.setFixedHeight(25)
@@ -931,6 +1063,8 @@ class WorkbenchView(QWidget):
         proj = self.state.active_project
         if not proj:
             return
+        if action in ("takeover", "force_release"):
+            self._cancel_run()
         run_async(
             workbench_service.set_lease,
             proj,
@@ -991,7 +1125,7 @@ class WorkbenchView(QWidget):
                 screenshot=final_shot,
                 rect=norm_rect,
                 pixel_rect=pix_rect,
-                selected_resources=staged_res,
+                selected_resources=quick_start.selected_files(staged_res) if host == "antigravity" else staged_res,
                 selected_product_references=staged_refs,
             )
 

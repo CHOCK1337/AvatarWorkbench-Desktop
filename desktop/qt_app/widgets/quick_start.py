@@ -89,7 +89,10 @@ class QuickStartDialog(QDialog):
             self.hosts.addItem(EDITION_LABELS[host], host)
         self.hosts.setCurrentIndex(max(0, self.hosts.findData(state.active_host())))
         self.headless = QCheckBox("使用已配置的 headless")
-        line(form, "AI 客户端", self.hosts, self.headless)
+        self.managed = QCheckBox("无人值守")
+        self.managed.setChecked(True)
+        self.managed.setToolTip("用本机 agy 托管本次任务。保留工作台窗口，可最小化。取消勾选使用交互终端。")
+        line(form, "AI 客户端", self.hosts, self.headless, self.managed)
         self.hint = _label("")
         form.addWidget(self.hint)
         if self.has_task:
@@ -145,6 +148,7 @@ class QuickStartDialog(QDialog):
         self.projects.currentIndexChanged.connect(self._project_changed)
         self.hosts.currentIndexChanged.connect(self._sync)
         self.headless.toggled.connect(self._sync)
+        self.managed.toggled.connect(self._sync)
         self.open_unity.toggled.connect(self._sync)
         self.auto.toggled.connect(self._sync)
         self._project_changed()
@@ -188,8 +192,11 @@ class QuickStartDialog(QDialog):
         cmd, direct = start.client(host, profile)
         label = EDITION_LABELS.get(host, "客户端")
         auto = self.auto.isEnabled() and self.auto.isChecked()
+        self.managed.setVisible(host == "antigravity" and direct and auto and self.has_task)
         if host == "dsh":
             hint = f"将接入 DSH 的 {profile} 配置并保留备份。请先关闭 DSH。"
+        elif not self.managed.isHidden() and self.managed.isChecked():
+            hint = "允许工程内编辑，优先使用沙箱自动模式。按需读取插件说明与所选素材。其他授权 90 秒未处理就跳过。"
         else:
             hint = "接入工程内的工作台和 MCP，保留客户端的账号、模型与权限。"
         if self.has_task:
@@ -220,6 +227,7 @@ class QuickStartDialog(QDialog):
         self.profile = self._profile()
         self.launch = self.open_unity.isChecked()
         self.send = self.launch and self.auto.isChecked()
+        self.supervise = self.send and not self.managed.isHidden() and self.managed.isChecked()
         self.opt = self.has_task and self.optimize.isChecked()
         self.description = self.note.toPlainText() if self.has_task else ""
         current = self.projects.currentData()
@@ -307,11 +315,15 @@ class QuickStartDialog(QDialog):
 
     def _saved(self, request):
         self.request = request
-        QApplication.clipboard().setText(request["handoff_text"])
         self.state.clear_staging()
         try:
-            status = (start.dispatch(self.project, self.host, self.profile, request) if self.send
-                      else "已保存并复制需求，请在选定客户端的工程会话粘贴发送。")
+            if self.send and self.supervise:
+                self.state.start_managed(self.project, request["entry"])
+                status = "已开始托管，可最小化工作台。关闭工作台将停止本次运行。"
+            else:
+                QApplication.clipboard().setText(request["handoff_text"])
+                status = (start.dispatch(self.project, self.host, self.profile, request) if self.send
+                          else "已保存并复制需求，请在选定客户端的工程会话粘贴发送。")
         except (OSError, ValueError) as exc:
             status = f"需求已保存，客户端未启动。{exc}"
         self.accept()

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -190,29 +191,42 @@ def client(host, profile="desktop"):
     return next(([str(programs / name)] for name in fallback if (programs / name).is_file()), []), False
 
 
-def dispatch(project, host, profile, request):
-    """Open one session only after checking the frozen request still belongs to this project."""
+def verify_request(project, host, entry):
+    """Recheck the original envelope, including after connecting a slow client."""
     check_available(project)
-    entry = request["entry"]
     fid = entry["id"]
+    if not re.fullmatch(r"[0-9a-f]{32}", fid):
+        raise ValueError("无法识别需求编号。")
     file = resolve_workbench_space(str(project)) / "feedback" / (fid + ".json")
     saved = read_json_safe(file, {})
     if (saved.get("id") != fid or saved.get("host") != host or saved.get("execution_started")
             or saved.get("status") != entry["status"] or saved.get("stale_relative_to_current")
+            or Path(saved.get("project_path") or "").resolve() != Path(project).resolve()
+            or saved.get("message") != entry["message"]
             or Path(saved.get("task_path") or "") != resolve_binding(str(project))
             or saved.get("selected_resources") != entry["selected_resources"]):
         raise ValueError("需求已变更或已被接收，请在改模工作台核对，避免重复发送。")
     for row in saved["selected_resources"]:
         meta = Path(row["path"]).stat()
-        if (meta.st_size, meta.st_mtime_ns) != (row["size_bytes"], row["mtime_ns"]):
+        if (meta.st_size, meta.st_mtime_ns) != (row.get("size_bytes"), row.get("mtime_ns")):
             raise ValueError("选中的源素材已改变，请核对后重新发起。")
+    return saved
+
+
+def route_prompt(project, fid):
+    return (f"请使用当前工程的 Avatar Workbench 工作流。用 context_select 确认工程 {project}，"
+            f"通过 feedback_read 读取 ID {fid} 的需求及 assembly 和 selected_resources。"
+            "确认 Unity 实例与工程一致后按需求开始改模。遵守接管锁，在工作台回写进度和结果。")
+
+
+def dispatch(project, host, profile, request):
+    """Open one session only after checking the frozen request still belongs to this project."""
+    saved = verify_request(project, host, request["entry"])
     cmd, direct = client(host, profile)
     if not cmd:
         return "没有检测到客户端，请在所选客户端手动打开本工程并粘贴需求。"
     # Only pass routing information on the command line. The MCP returns the frozen message.
-    prompt = (f"请使用当前工程的 Avatar Workbench 工作流。用 context_select 确认工程 {project}，"
-              f"通过 feedback_read 读取 ID {fid} 的需求及 assembly 和 selected_resources。"
-              "确认 Unity 实例与工程一致后按需求开始改模。遵守接管锁，在工作台回写进度和结果。")
+    prompt = route_prompt(project, saved["id"])
     if direct:
         if host == "codex":
             cmd += ["-C", str(project), prompt]

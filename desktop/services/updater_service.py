@@ -21,7 +21,7 @@ from .paths import atomic_write_json, get_desktop_data_root, read_json_safe, utc
 DEFAULT_UPDATE_FEED_URL = (
     "https://api.github.com/repos/CHOCK1337/AvatarWorkbench-Desktop/releases?per_page=60"
 )
-DEFAULT_APP_VERSION = "2026.12.21.3"
+DEFAULT_APP_VERSION = "2026.12.21.4"
 MANIFEST_FORMAT = "avatar-workbench-update-manifest-v1"
 
 ALLOWED_PROD_HOSTS = {

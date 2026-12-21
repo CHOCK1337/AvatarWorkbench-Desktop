@@ -497,6 +497,8 @@ def write_update_manifest(output_dir: Path, record: dict, release_date: str) -> 
     exe_name = record["file"]
     notes = (
         f"## Avatar Workbench Desktop v{ver}\n\n"
+        "- Antigravity 可在工作台内托管，直接连接本工程的工作台与 Unity 服务，保留交互终端选项。\n"
+        "- 收件箱支持重新启动未被读取的需求，授权可单次确认、超时跳过，接管会停止本轮。\n"
         "- 从本机 VCC 模板新建工程，或在素材库选好素体和衣装后点开始改模。\n"
         "- 自动接入所选客户端，检测 Unity 工程后交接装配和优化需求，等待时可随时接手。\n"
         "- 修复 DSH 在 Windows 路径重定向后找不到需求的问题。\n"
