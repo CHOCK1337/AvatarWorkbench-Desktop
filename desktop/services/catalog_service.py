@@ -15,6 +15,7 @@ import tarfile
 from urllib.parse import quote
 
 from .catalog_groups import classify, infer_bases, group_items
+from .catalog_covers import resolve_covers
 from .paths import (
     ALLOWED_IMAGE_EXTS,
     MediaAllowlist,
@@ -338,6 +339,7 @@ def _index(library_stamp, sources_stamp, project_path, allowlist, grouped):
     rows = list(unique.values())
     if grouped:
         rows = group_items(rows)
+    resolve_covers(rows, unique.values())
     counts = dict.fromkeys(ALL_CATEGORIES, 0)
     counts["全部"] = len(rows)
     bases = set()

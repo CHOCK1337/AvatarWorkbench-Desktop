@@ -38,6 +38,51 @@ class CatalogIndexTests(unittest.TestCase):
     def find(self, **filters):
         return catalog.query_catalog(None, self.allow, **filters)
 
+    def test_cover_match_by_product_name_folder_and_number(self):
+        cases = {
+            "衣服/Full set/5572808 Drake/Drake_Moe.unitypackage": "衣服/Full set/5572808.jpg",
+            "衣服/【複数アバター対応】もにゃもにゃセーター/Moe/Monya_Moe.unitypackage":
+                "衣服/【複数アバター対応】もにゃもにゃセーター.png",
+            "衣服/6721544 Lop Ear Mine/pack/LopEarMine_Prefab_Airi.unitypackage":
+                "衣服/6721544 Lop Ear Mine/b8500d6b8c7c7d23504b9b3394f1418d.png",
+            "衣服/airi_Swell.unitypackage": "衣服/[VRchat] Swell (너울지다) (ALL Avatar).png",
+            "衣服/Airi_Knit_Dress_v.1.00.unitypackage": "衣服/【Knit Dress】 【10avatars】.png",
+            "衣服/Airi_Loose_Knit_Sweater_v1.00.unitypackage": "衣服/【PB】『Loose Knit Sweater』【10 Avatars】.png",
+        }
+        for file, cover in cases.items():
+            self.file(file)
+            self.file(cover)
+        self.file("衣服/67c215d3-95d4-4271-88c4-d3df5962dadb.png")
+        self.file("衣服/NoMatch_Moe.unitypackage")
+        self.file("衣服/Texture/NoMatch.png")
+        self.file("衣服/NoMatch_UV.png")
+        self.file("衣服/NoMatch Guide 1.png")
+        self.scan()
+        rows = {r["name"]: r for r in self.find()["items"]}
+        for file, cover in cases.items():
+            self.assertEqual(rows[Path(file).name]["thumbnail_path"], str(self.root / cover))
+        self.assertIsNone(rows["NoMatch_Moe.unitypackage"]["thumbnail_path"])
+
+    def test_archive_cover_prefers_prefab_and_never_extracts(self):
+        from services.catalog_covers import package_preview
+        import io
+        import tarfile
+        p = self.file("coat.unitypackage")
+        with tarfile.open(p, "w:gz") as package:
+            for name, data in [("tex/preview.png", b"wrong"), ("tex/pathname", b"Assets/Albedo.png"),
+                               ("dress/preview.png", b"right"), ("dress/pathname", b"Assets/Coat.prefab")]:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                package.addfile(info, io.BytesIO(data))
+        self.assertEqual(package_preview(str(p)), b"right")
+        p = self.file("outfit.zip")
+        with zipfile.ZipFile(p, "w") as archive:
+            archive.writestr("Texture/cover.png", b"no")
+            archive.writestr("Product/preview.jpg", b"yes")
+        self.assertEqual(package_preview(str(p)), b"yes")
+        self.assertFalse((self.root / "Product").exists())
+        self.assertIsNone(package_preview(str(self.file("bad.zip"))))
+
     def test_large_index_last_page_and_warm_search(self):
         for i in range(2004):
             self.file(f"texture_{i:04}.png")

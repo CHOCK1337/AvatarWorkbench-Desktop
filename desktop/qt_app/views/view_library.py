@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from services import catalog_service, mesh_preview
+from services import catalog_service, catalog_covers, mesh_preview
 from ..icons import get_icon
 from ..state import AppState
 from ..theme import COLORS
@@ -105,11 +105,13 @@ class LibraryView(QWidget):
 
         self._splitter.addWidget(self._build_sidebar())
         self._splitter.addWidget(self._build_center_grid())
-        self._splitter.addWidget(self._build_preview_panel())
+        self._preview = self._build_preview_panel()
+        self._splitter.addWidget(self._preview)
         self._splitter.setStretchFactor(0, 0)
         self._splitter.setStretchFactor(1, 2)
-        self._splitter.setStretchFactor(2, 2)
-        self._splitter.setSizes([192, 530, 450])
+        self._splitter.setStretchFactor(2, 0)
+        self._splitter.setSizes([192, 700, 380])
+        self._preview.hide()
 
         self.state.staging_changed.connect(lambda _r, _b: self._on_staging_changed())
         self.state.active_project_changed.connect(lambda _p: self.refresh())
@@ -236,7 +238,7 @@ class LibraryView(QWidget):
         self._empty.setStyleSheet(f"color:{COLORS['muted']};")
         lay.addWidget(self._empty, 1)
         self._grid = Gallery(self.state)
-        self._grid.currentRowChanged.connect(self._pick_row)
+        self._grid.picked.connect(self._pick_row)
         self._grid.action.connect(self._card_action)
         self._grid.hide()
         lay.addWidget(self._grid, 1)
@@ -287,6 +289,11 @@ class LibraryView(QWidget):
         self._btn_stage.setEnabled(False)
         self._btn_stage.clicked.connect(self._toggle_selected_stage)
         hdr.addWidget(self._btn_stage, 0)
+        self._close_preview = QPushButton("收起")
+        self._close_preview.setProperty("compact", "true")
+        self._close_preview.setToolTip("收起预览，展开素材库 (Esc)")
+        self._close_preview.clicked.connect(self._collapse_preview)
+        hdr.addWidget(self._close_preview)
         lay.addLayout(hdr)
 
         self._choice = QWidget()
@@ -485,13 +492,22 @@ class LibraryView(QWidget):
         self._meta_lbl.setStyleSheet(f"color: {COLORS['faint']}; font-size: 12px;")
         lay.addWidget(self._meta_lbl)
         foot = QHBoxLayout()
-        self._btn_reveal = QPushButton("在资源管理器中显示")
+        self._btn_reveal = QPushButton("定位文件")
         self._btn_reveal.setIcon(get_icon("external", COLORS["muted"], 12))
         self._btn_reveal.setProperty("compact", "true")
         self._btn_reveal.setEnabled(False)
         self._btn_reveal.clicked.connect(self._reveal_selected)
         foot.addWidget(self._btn_reveal)
         foot.addStretch(1)
+        self._cover_btn = QPushButton("指定封面")
+        self._cover_btn.setProperty("compact", "true")
+        self._cover_btn.setToolTip("为这张卡片选择本机图片，不修改原素材")
+        self._cover_btn.clicked.connect(self._pick_cover)
+        foot.addWidget(self._cover_btn)
+        self._cover_reset = QPushButton("恢复自动")
+        self._cover_reset.setProperty("compact", "true")
+        self._cover_reset.clicked.connect(lambda: self._change_cover(None))
+        foot.addWidget(self._cover_reset)
         lay.addLayout(foot)
         return panel
 
@@ -556,7 +572,41 @@ class LibraryView(QWidget):
                 self._migrating.add(legacy["id"])
                 self._start_scan(legacy["path"], migration=True)
 
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape and self._preview.isVisible():
+            self._collapse_preview()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _collapse_preview(self):
+        current = self._grid.currentItem()
+        self._grid.setCurrentRow(-1)
+        self._clear_preview()
+        if current:
+            self._grid.scrollToItem(current)
+        self._grid.setFocus()
+
+    def _pick_cover(self):
+        path, _ = QFileDialog.getOpenFileName(self, "为当前素材指定封面", "",
+                                              "本地图片 (*.png *.jpg *.jpeg *.webp *.bmp *.gif)")
+        if path:
+            self._change_cover(path)
+
+    def _change_cover(self, path):
+        idx = self._grid.currentRow()
+        if idx < 0:
+            return
+        try:
+            self._grid.set_custom(idx, path)
+        except (OSError, ValueError) as exc:
+            self.state.notify(f"保存封面失败：{exc}", "error")
+            return
+        self._cover_reset.setVisible(bool(path))
+        self.state.notify("已指定本地封面" if path else "已恢复自动封面", "ok")
+
     def _clear_preview(self):
+        self._preview.hide()
         self._inspect_seq += 1
         self._selected_item = None
         self._choice.hide()
@@ -571,6 +621,13 @@ class LibraryView(QWidget):
         if idx < 0:
             return
         item = self._data["items"][idx]
+        if self._preview.isHidden():
+            self._preview.show()
+            self._grid.scrollToItem(self._grid.item(idx))
+        elif self._selected_item and any(v["id"] == self._selected_item["id"]
+                                         for v in item.get("variants", [item])):
+            return
+        self._cover_reset.setVisible(catalog_covers.cover_id(item) in self._grid.custom)
         variants = item.get("variants", [])
         self._choice.setVisible(bool(variants))
         self._variants.clear()

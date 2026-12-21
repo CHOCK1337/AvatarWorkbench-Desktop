@@ -497,9 +497,9 @@ def write_update_manifest(output_dir: Path, record: dict, release_date: str) -> 
     exe_name = record["file"]
     notes = (
         f"## Avatar Workbench Desktop v{ver}\n\n"
-        "- 素材库自动重扫旧目录，取消 2,000 项截断，补充 ZIP、VRM 和素体识别。\n"
-        "- 同款多素体适配合并展示，可选择具体文件加入改模需求，也可切回逐文件浏览。\n"
-        "- 支持输入素体名、分页和重新扫描，缩略图异步加载。\n"
+        "- 素材库随窗口自动调整列数，点选素材后展开预览，按 Esc 可收起。\n"
+        "- 按本地商品编号、款名和目录匹配封面，排除常见 UV 贴图和操作教程。\n"
+        "- 缺图时按需读取包内预览，也可以手动指定本地图片并恢复自动匹配。\n"
         "- 原插件仓库的桌面版用户首次迁移仍需手动安装到原目录。"
     )
     payload = {

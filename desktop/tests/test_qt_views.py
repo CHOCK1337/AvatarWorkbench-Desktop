@@ -347,6 +347,45 @@ class QtViewsTest(unittest.TestCase):
         self.assertTrue(Path(pkg_item["thumbnail_path"]).is_file())
         self.assertIsNotNone(lib.viewer3d._mesh)
 
+    def test_library_gallery_reflow_manual_cover_and_restore(self) -> None:
+        from unittest.mock import patch
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QFileDialog
+        from services import catalog_service, catalog_covers
+        for i in range(55):
+            (self.assets / f"sample_{i:03}.mat").touch()
+        catalog_service.scan_directory(str(self.assets), self.state.allowlist)
+        view = LibraryView(self.state)
+        self.addCleanup(view.close)
+        view.resize(1312, 674)
+        view.show()
+        view.on_activated()
+        _pump(300)
+        grid = view._grid
+        self.assertTrue(view._preview.isHidden())
+        self.assertEqual(grid.visualItemRect(grid.item(5)).y(), grid.visualItemRect(grid.item(0)).y())
+        pos = grid.visualItemRect(grid.item(4)).center()
+        QTest.mouseClick(grid.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
+        _pump(120)
+        self.assertTrue(view._preview.isVisible())
+        self.assertEqual(grid.currentRow(), 4)
+        asset = grid.rows[4]
+        self.assertEqual(view._selected_item["path"], asset["path"])
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(self.pkg_png), "PNG")):
+            view._cover_btn.click()
+        _pump(180)
+        self.assertEqual(grid.cache[grid.keys[4]][1], str(self.pkg_png))
+        other = LibraryView(self.state)
+        self.addCleanup(other.close)
+        self.assertEqual(other._grid.custom[catalog_covers.cover_id(asset)], str(self.pkg_png))
+        view._cover_reset.click()
+        self.assertFalse(catalog_covers.custom_covers())
+        QTest.keyClick(grid, Qt.Key.Key_Escape)
+        _pump(100)
+        self.assertTrue(view._preview.isHidden())
+        self.assertTrue(self.pkg_png.is_file())
+
     def test_first_scan_selects_directory_and_enables_rescan(self) -> None:
         from unittest.mock import patch
         from PySide6.QtWidgets import QFileDialog

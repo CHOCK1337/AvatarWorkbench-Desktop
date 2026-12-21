@@ -216,15 +216,8 @@ def group_items(items: list[dict]) -> list[dict]:
             cat = "衣服"
         variants = [dict(f, category=cat) if f["category"] == "未分类" else f for f in primary]
         variants.extend(attachments.get(key, []))
-        covers = [f["thumbnail_path"] for f in variants if f["thumbnail_path"] and
-                  not re.search(r"(?i)闲鱼|[\\/](?:textures?|uv|tx|tex|贴图)[\\/]|_(?:body|face|hair|uv)\b", f["thumbnail_path"])]
-        cover = next((p for p in covers if _key(Path(p).stem) == key[-1]), None)
-        if not cover:
-            cover = next((p for p in covers if Path(p).stem.isdigit() and len(Path(p).stem) >= 6), None)
-        if not cover:
-            cover = covers[0] if covers else (main["thumbnail_path"] if main["kind"] == "image" else None)
         result.append(dict(main, display_name=titles[key], category=cat,
-                           bases=bases, variants=variants, primary_count=len(primary), thumbnail_path=cover))
+                           bases=bases, variants=variants, primary_count=len(primary)))
     result.sort(key=lambda it: (it["kind"] == "image", it["ext"] not in _PACK | {".vrm"},
                                 -len(it["bases"]), str(it.get("display_name", it["name"])).casefold()))
     return result
