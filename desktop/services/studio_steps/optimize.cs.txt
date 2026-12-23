@@ -1,0 +1,65 @@
+Guard();
+var root=PrefabUtility.LoadPrefabContents(source);
+try{
+ var type=Find("Anatawa12.AvatarOptimizer.TraceAndOptimize");
+ bool already=type!=null&&root.GetComponent(type);
+ var package=type==null?null:UnityEditor.PackageManager.PackageInfo.FindForAssembly(type.Assembly);
+ bool added=false;
+ var rs=root.GetComponentsInChildren<Renderer>(true);
+ var mats=rs.SelectMany(r=>r.sharedMaterials).Where(m=>m).Distinct().ToArray();
+ var textures=mats.SelectMany(m=>m.GetTexturePropertyNameIDs().Select(id=>m.GetTexture(id))).OfType<Texture2D>().Distinct()
+    .OrderByDescending(t=>UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong(t)).ToArray();
+ long estimate=textures.Sum(t=>UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong(t));
+ long initial=estimate;int scaled=0;
+ var copies=new System.Collections.Generic.Dictionary<Texture,Texture>();
+ var materials=new System.Collections.Generic.Dictionary<Material,Material>();
+ Guard();DirectoryFor(dir);
+ foreach(var tex in textures){
+    string path=AssetDatabase.GetAssetPath(tex);
+    if(!path.StartsWith("Assets/")||!(AssetImporter.GetAtPath(path) is TextureImporter))continue;
+    var dim=Math.Max(tex.width,tex.height);
+    long originalBytes=UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong(tex);
+    var resize=optimize&&budget>0&&estimate>budget&&dim>1024&&
+       !System.Text.RegularExpressions.Regex.IsMatch(path,@"(?i)face|skin|body|eye|decal|name.?plate|icon|tattoo|顔|肌");
+    if(!resize&&(!stream||tex.mipmapCount<2||tex.streamingMipmaps))continue;
+    Guard();
+    string dest=dir+"/Texture"+copies.Count+Path.GetExtension(path);
+    if(!AssetDatabase.CopyAsset(path,dest))throw new Exception("复制贴图失败 "+path);
+    var im=(TextureImporter)AssetImporter.GetAtPath(dest);
+    if(stream&&im.mipmapEnabled)im.streamingMipmaps=true;
+    if(resize){
+       int target=Math.Max(1024,Mathf.NextPowerOfTwo(dim)/2);
+       var standalone=im.GetPlatformTextureSettings("Standalone");
+       if(standalone.overridden){standalone.maxTextureSize=target;im.SetPlatformTextureSettings(standalone);}
+       else im.maxTextureSize=target;
+    }
+    im.SaveAndReimport();
+    var copy=AssetDatabase.LoadAssetAtPath<Texture2D>(dest);
+    if(!copy||copy.width>tex.width||copy.height>tex.height||(stream&&copy.mipmapCount>1&&!copy.streamingMipmaps))
+       throw new Exception("贴图导入结果异常 "+path);
+    if(copy.width<tex.width||copy.height<tex.height)scaled++;
+    // Streamed mip levels may not be resident immediately after reimport.
+    long proportional=originalBytes*copy.width*copy.height/((long)tex.width*tex.height);
+    estimate+=Math.Max(proportional,UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong(copy))-originalBytes;
+    copies.Add(tex,copy);
+ }
+ foreach(var mat in mats){
+    var ids=mat.GetTexturePropertyNameIDs().Where(k=>mat.GetTexture(k)&&copies.ContainsKey(mat.GetTexture(k))).ToArray();
+    if(ids.Length==0)continue;
+    var clone=new Material(mat);
+    foreach(int id in ids)clone.SetTexture(id,copies[mat.GetTexture(id)]);
+    AssetDatabase.CreateAsset(clone,dir+"/Material"+materials.Count+".mat");
+    materials.Add(mat,clone);
+ }
+ foreach(var r in rs){
+    if(!r.sharedMaterials.Any(m=>m&&materials.ContainsKey(m)))continue;
+    r.sharedMaterials=r.sharedMaterials.Select(m=>m&&materials.ContainsKey(m)?materials[m]:m).ToArray();Mark(r);
+ }
+ if(optimize&&!already&&type!=null){
+    if(!root.AddComponent(type))throw new Exception("AAO 组件添加失败");
+    added=true;
+ }
+ Guard();source=dir+"/Optimized.prefab";SaveCandidate(root,source);
+ return new{dest=source,stamp=Stamp(source),added,already,version=package==null?"":package.version,
+    initial,estimate,scaled,copied=copies.Count,missing=optimize&&type==null};
+}finally{PrefabUtility.UnloadPrefabContents(root);}

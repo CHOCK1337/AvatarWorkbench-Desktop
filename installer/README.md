@@ -4,13 +4,13 @@
 
 首页的三张示例图由 Salt 的 VRChat 构建在 Unity 里渲染。点击右侧缩略图切换黑银骑士服、连帽衫和花蕾裙。切换只影响首页展示，不会更改当前工程、安装衣装或上传图片。桌面版只包含展示用的 PNG。
 
-1. 在[独立的桌面版发布页](https://github.com/CHOCK1337/AvatarWorkbench-Desktop/releases/tag/desktop-v2026.12.20.4)下载 Win64 安装程序和校验文件。安装程序未签名。默认安装三个适配器，也可只选需要的客户端。请将它安装到固定目录，保留原来的 ZIP 和 Unity 工程。
+1. 在[独立的桌面版发布页](https://github.com/CHOCK1337/AvatarWorkbench-Desktop/releases/tag/desktop-v2026.12.23)下载 Win64 安装程序和校验文件。安装程序未签名。默认安装三个适配器，也可只选需要的客户端。请将它安装到固定目录，保留原来的 ZIP 和 Unity 工程。
 2. 打开工作台，在首页点“选择 Unity 工程”，添加带有 Assets 和 ProjectSettings 的 Unity 工程。选择客户端，点击“预览接入”。请先保存并关闭该工程，核对路径后再点“安装或升级”。首次使用 DSH 时先启动客户端并配置模型。
 3. 重开工程，等 SDK 和依赖编译结束，在“工程管理”中点“连接诊断”。如已有旧版 MCP 配置，请先查看预览中的冲突，避免两个安装目录同时写同一工程。
-4. 在“改模工作台”导入截图，圈选部位、选择适配方式并填写要求。小窗口会自动收起截图列表，点“缩略图”可切换显示。点击“保存并复制需求”，把复制的内容粘贴到相应客户端。实际改模仍通过原客户端和 Unity 执行。工作台自动同步反馈和操作权，不代替客户端登录或自动唤起对话。
+4. 在“改模工作台”导入截图，圈选部位、选择适配方式并填写要求。小窗口会自动收起截图列表，点“缩略图”可切换显示。点击“保存并复制需求”，把复制的内容粘贴到相应客户端。实际改模仍通过原客户端和 Unity 执行。工作台同步反馈和操作权。也可以从素材库选择素体和衣装，点「开始改模」创建工程或选择已有工程。已登录且支持命令行的客户端可选自动发送。
 5. 需要手改时点“我来操作”。等待当前写入结束，再改工程。只有在确认客户端已经停写时才用“立即接管”。改完点“交回 AI”，在客户端继续对话。
 
-在首页点“继续改模”回到当前工程。顶部导航可切换七个页面，右侧可关闭界面动效。点击右上角“已选素材”可回到改模工作台。校验安装包、自定义路径和回滚操作位于“工程管理 → 更多设置”。DSH 不提供回滚。
+在首页点“继续改模”回到当前工程。顶部导航可切换八个页面，包含独立的 MochiFitter 库，右侧可关闭界面动效。点击右上角“已选素材”可回到改模工作台。校验安装包、自定义路径和回滚操作位于“工程管理 → 更多设置”。DSH 不提供回滚。
 
 ## BOOTH 日报
 
@@ -49,19 +49,19 @@
 默认构建三合一安装器（Codex + DSH + Antigravity 预览版）：
 
 ```bat
-installer\Build-Installer.cmd --release-date 20261220.4
+installer\Build-Installer.cmd --release-date 20261223
 ```
 
 或直接运行 Python 编排脚本：
 
 ```bat
-py -3 installer\build_installer.py --target unified --release-date 20261220.4
+py -3 installer\build_installer.py --target unified --release-date 20261223
 ```
 
 输出位于 `dist\installer\`：
 
-- `AvatarWorkbench_Setup_20261220.4_Win64.exe`
-- `AvatarWorkbench_Setup_20261220.4_Win64.exe.sha256`
+- `AvatarWorkbench_Setup_20261223_Win64.exe`
+- `AvatarWorkbench_Setup_20261223_Win64.exe.sha256`
 - `INSTALLER_BUILD_INFO.json`
 - `update-manifest.json`（自动更新清单，含强制 SHA-256 与字节大小）
 
@@ -95,13 +95,13 @@ py -3 installer\build_installer.py --target all
 三合一安装全部版本：
 
 ```bat
-AvatarWorkbench_Setup_20261220.4_Win64.exe /VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART /DIR="D:\Tools\AvatarWorkbench" /COMPONENTS="codex,dsh,antigravity" /LOG="install.log"
+AvatarWorkbench_Setup_20261223_Win64.exe /VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART /DIR="D:\Tools\AvatarWorkbench" /COMPONENTS="codex,dsh,antigravity" /LOG="install.log"
 ```
 
 仅安装 Codex：
 
 ```bat
-AvatarWorkbench_Setup_20261220.4_Win64.exe /VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART /DIR="D:\Tools\AvatarWorkbench" /COMPONENTS="codex" /LOG="install.log"
+AvatarWorkbench_Setup_20261223_Win64.exe /VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART /DIR="D:\Tools\AvatarWorkbench" /COMPONENTS="codex" /LOG="install.log"
 ```
 
 静默卸载（默认保留 `local\` 中的运行配置与回滚备份）：

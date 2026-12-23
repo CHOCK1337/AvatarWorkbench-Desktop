@@ -1,0 +1,41 @@
+
+// Scoped compatibility for lilToon 2.3.4 in the Unity 2022.3.22f1 PC builder.
+// Keep all vendor callbacks. Only undo the forced optimization on our named clone.
+sealed class LocalShaderSettings : VRC.SDKBase.Editor.BuildPipeline.IVRCSDKPreprocessAvatarCallback, IDisposable {
+    public int callbackOrder { get { return 99; } }
+    readonly string candidate,report;
+    IList list;
+    object settings;
+    bool touched;
+    public LocalShaderSettings(string name,string dir){
+        candidate=name;report=dir;
+        if(Application.unityVersion!="2022.3.22f1")return;
+        var parameterType=Find("lilToon.lilEditorParameters");
+        if(parameterType==null)return;
+        var package=UnityEditor.PackageManager.PackageInfo.FindForAssembly(parameterType.Assembly);
+        if(package==null||package.name!="jp.lilxyzw.liltoon"||package.version!="2.3.4")return;
+        settings=parameterType.GetProperty("instance",BindingFlags.Public|BindingFlags.Static|BindingFlags.FlattenHierarchy)
+            .GetValue(null,null);
+        if((bool)Get(settings,"forceOptimize")||!string.IsNullOrEmpty((string)Get(settings,"modifiedShaders")))
+            throw new Exception("lilToon 正在处理其他构建，未开始本次构建");
+        var callbacks=typeof(VRC.SDKBase.Editor.BuildPipeline.VRCBuildPipelineCallbacks);
+        var field=callbacks.GetField("_preprocessAvatarCallbacks",BindingFlags.Static|BindingFlags.NonPublic);
+        list=field==null?null:field.GetValue(null) as IList;
+        if(list==null||list.IsReadOnly||list.IsFixedSize)return;
+        int pos=Array.FindIndex(list.Cast<object>().ToArray(),o=>o.GetType().FullName=="lilToon.External.VRChatModule");
+        if(pos>=0)list.Insert(pos,this);
+    }
+    public bool OnPreprocessAvatar(GameObject avatar){
+        if(settings==null||!avatar||!avatar.name.StartsWith(candidate,StringComparison.Ordinal))return true;
+        if((bool)Get(settings,"forceOptimize")){
+            Set(settings,"forceOptimize",false);
+            touched=true;
+            File.WriteAllText(Path.Combine(report,"shader-mode.txt"),"lilToon 2.3.4 · local candidate · forced optimization off");
+        }
+        return true;
+    }
+    public void Dispose(){
+        if(list!=null&&list.Contains(this))list.Remove(this);
+        if(touched&&string.IsNullOrEmpty((string)Get(settings,"modifiedShaders")))Set(settings,"forceOptimize",false);
+    }
+}

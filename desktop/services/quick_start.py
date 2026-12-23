@@ -143,7 +143,7 @@ def optimization_plan(editions, host, enabled):
     return json.loads(out)
 
 
-def save_request(editions, project, host, allowlist, files, refs, note, optimize):
+def save_request(editions, project, host, allowlist, files, refs, note, optimize, fitting=None):
     check_available(project)
     plan = optimization_plan(editions, host, optimize)
     check_available(project)
@@ -157,12 +157,26 @@ def save_request(editions, project, host, allowlist, files, refs, note, optimize
         if optimize else "本次不做额外性能优化。",
         "只做本地交付，不进游戏、不上传。需要我操作时回写 waiting_user 并交还控制权。",
     ]
-    if note.strip():
+    assembly = {"target_id": target["id"] if target else None, "optimization": plan,
+                "delivery": "local", "client_test": False, "upload": False}
+    if fitting:
+        assembly["fitting"] = fitting
+        if fitting.get("studio"):
+            instructions[3] = "桌面端将负责试穿回执中衣装的装配、菜单、局部修正、预算检查和本地验收。不要重复建立衣柜，勿改写试穿源。"
+        instructions.extend([
+            "先读 assembly.fitting.steps 与 packages。按 selected_resources 的实际版本逐件处理，"
+            "已替换的原版只作记录，勿重复导入。先核对工程已装内容、配置方向、GUID、材质依赖和目标副本。"
+            "不得从外部下载或任意执行脚本，缺少可验证路线时在副本上评估网格与权重适配。",
+            "逐件核对官方输出和工作副本，完成一步即回写阶段和产物。单件失败保留旧成果，记录原因并继续其他项，"
+            "不得为同一错误循环请求。最后按原单逐项报告完成、待复核、未处理，试穿不算装配完成。"
+        ])
+    if fitting and fitting.get("team"):
+        instructions = [note.strip() or "用所选素材制作可切换的本地衣柜，交付候选与验收结果。"]
+    elif note.strip():
         instructions.insert(0, note.strip())
     return wb.create_feedback(str(project), allowlist, message="\n".join(instructions), host=host,
                               selected_resources=files, selected_product_references=refs,
-                              assembly={"target_id": target["id"] if target else None, "optimization": plan,
-                                        "delivery": "local", "client_test": False, "upload": False})
+                              assembly=assembly)
 
 
 def client(host, profile="desktop"):
@@ -206,6 +220,7 @@ def verify_request(project, host, entry, *, resume=False):
             or saved.get("message") != entry["message"]
             or Path(saved.get("task_path") or "") != resolve_binding(str(project))
             or saved.get("selected_resources") != entry["selected_resources"]
+            or ("assembly" in entry and saved.get("assembly") != entry["assembly"])
             or saved.get("selected_product_references", []) != entry.get("selected_product_references", [])
             or saved.get("candidate") != entry.get("candidate") or saved.get("target") != entry.get("target")):
         raise ValueError("需求已变更或已被接收，请在改模工作台核对，避免重复发送。")
@@ -220,6 +235,19 @@ def route_prompt(project, fid):
     return (f"请使用当前工程的 Avatar Workbench 工作流。用 context_select 确认工程 {project}，"
             f"通过 feedback_read 读取 ID {fid} 的需求及 assembly 和 selected_resources。"
             "确认 Unity 实例与工程一致后按需求开始改模。遵守接管锁，在工作台回写进度和结果。")
+
+
+def prepare_local_fit(project, host, entry, cancelled):
+    """Stage verified local packages before handing off to an interactive client."""
+    from . import mochi
+    def guard():
+        if cancelled():
+            raise ValueError("已停止准备，保留已保存的需求")
+        verify_request(project, host, entry)
+    guard()
+    plan = mochi.prepare(project, entry, guard)
+    guard()
+    return plan
 
 
 def dispatch(project, host, profile, request):

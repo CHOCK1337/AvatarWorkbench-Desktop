@@ -1,0 +1,277 @@
+Guard();
+var root=PrefabUtility.LoadPrefabContents(source);
+try{
+ var desc=Descriptor(root);
+ var original=root.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+ var wear=original.Where(r=>System.Text.RegularExpressions.Regex.IsMatch(r.name,
+     @"(?i)(^|[_. -])(jacket|shirts?|skirt|boots?|shoes?|socks?|pants|outer|hoodie|coat|shorts|dress|trousers|leg_belt|neck_ribbon\d*|ワンピース|靴下|上着|上衣|外套|裙子)([_. -]|$)")
+     &&!System.Text.RegularExpressions.Regex.IsMatch(r.name,@"(?i)hair|head|underwear|face|body|headwear")).ToArray();
+ var parts=new System.Collections.Generic.List<GameObject>();
+ var accepted=new System.Collections.Generic.List<int>();
+ var skipped=new System.Collections.Generic.List<string>();
+ for(int i=0;i<files.Length;i++){
+    Guard();
+    GameObject g=null;
+    try{
+        var f=AssetDatabase.LoadAssetAtPath<GameObject>(files[i]);
+        if(!f)throw new Exception("无法加载衣装");
+        g=(GameObject)PrefabUtility.InstantiatePrefab(f,root.transform);
+        var comps=g.GetComponentsInChildren<Component>(true);
+        if(comps.Any(c=>!c||c.GetType().Name=="VRCAvatarDescriptor"))throw new Exception("脚本丢失或含嵌套本体");
+        if(!g.GetComponentsInChildren<SkinnedMeshRenderer>(true).Any())throw new Exception("缺少蒙皮网格");
+        Func<bool> merged=()=>g.GetComponentsInChildren<Component>(true).Any(c=>c&&c.GetType().Name=="ModularAvatarMergeArmature");
+        if(!merged()){
+           var setup=Find("nadena.dev.modular_avatar.core.editor.SetupOutfit");
+           if(setup==null)throw new Exception("缺少 Modular Avatar");
+           setup.GetMethod("SetupOutfitUI",BindingFlags.Static|BindingFlags.Public).Invoke(null,new object[]{g});
+        }
+        if(!merged())throw new Exception("无法合并骨架");
+        var errors=Issues(g);
+        if(errors.Length>0)throw new Exception("检查网格、材质或带权骨骼 "+string.Join(",",errors));
+        g.name=key+"_"+(parts.Count+1);
+        g.SetActive(false);Mark(g.transform);
+        parts.Add(g);accepted.Add(i);
+    }catch(Exception e){
+        if(g)UnityEngine.Object.DestroyImmediate(g);
+        skipped.Add(labels[i]+" · "+e.GetBaseException().Message);
+    }
+ }
+ if(parts.Count==0)throw new Exception(string.Join(" / ",skipped.ToArray()));
+ Func<string,ScriptableObject> copy=field=>{
+    var oldAsset=(ScriptableObject)Get(desc,field);
+    return oldAsset?UnityEngine.Object.Instantiate(oldAsset):ScriptableObject.CreateInstance(desc.GetType().GetField(field,flags).FieldType);
+ };
+ var menu=copy("expressionsMenu");var pars=copy("expressionParameters");
+ var pt=pars.GetType().GetField("parameters",flags).FieldType.GetElementType();
+ var old=(Array)Get(pars,"parameters")??Array.CreateInstance(pt,0);
+ if(old.Cast<object>().Any(p=>p!=null&&(string)Get(p,"name")==key))throw new Exception("已有同名换装参数");
+ var param=Activator.CreateInstance(pt);
+ Set(param,"name",key);EnumSet(param,"valueType","Int");Set(param,"defaultValue",0f);
+ Set(param,"saved",true);Set(param,"networkSynced",true);
+ var all=Array.CreateInstance(pt,old.Length+1);Array.Copy(old,all,old.Length);
+ all.SetValue(param,old.Length);Set(pars,"parameters",all);
+ var cost=(int)pars.GetType().GetMethod("CalcTotalCost",Type.EmptyTypes).Invoke(pars,null);
+ if(cost>256)throw new Exception("参数预算不足，需要 "+cost+" bit");
+ var top=(IList)Get(menu,"controls");
+ if(top.Count>8)throw new Exception("原菜单已超过 8 项");
+ var ct=top.GetType().GetGenericArguments()[0];
+ Guard();DirectoryFor(dir);
+ if(faceShapes.Length>0){
+    var face=original.Single(r=>r.sharedMesh&&faceShapes.All(s=>r.sharedMesh.GetBlendShapeIndex(s)>=0));
+    for(int i=0;i<faceShapes.Length;i++){
+        float weight=float.Parse(faceWeights[i],System.Globalization.CultureInfo.InvariantCulture);
+        if(!(weight>=0f&&weight<=100f))throw new Exception("面部形态键超出范围");
+        face.SetBlendShapeWeight(face.sharedMesh.GetBlendShapeIndex(faceShapes[i]),weight);
+    }
+    Mark(face);
+ }
+ if(plateText.Length>0){
+    var pin=root.GetComponentsInChildren<Renderer>(true).Single(s=>s.name=="NamePlate_Pin");
+    var material=pin.sharedMaterials.Single();
+    const string mask="_GlobalMaskTexture0";
+    if(!material||!material.HasProperty(mask)||!material.GetTexture(mask)
+       ||material.GetTexture(mask).name!="Name_Decal")throw new Exception("铭牌遮罩与已支持的模板不匹配");
+    Guard();
+    var file=dir+"/NamePlate-Decal.png";
+    var fontName=new[]{"Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC","SimHei"}
+        .FirstOrDefault(f=>Font.GetOSInstalledFontNames().Contains(f));
+    if(fontName==null)throw new Exception("缺少铭牌字体");
+    var font=Font.CreateDynamicFontFromOSFont(fontName,128);
+    var previous=RenderTexture.active;
+    var texture=new Texture2D(1024,1024,TextureFormat.RGBA32,false,true);
+    var rt=RenderTexture.GetTemporary(1024,1024,16,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear);
+    var cameraGo=new GameObject("AWB_LabelCamera");
+    var canvasGo=new GameObject("AWB_LabelCanvas");
+    try{
+        cameraGo.hideFlags=canvasGo.hideFlags=HideFlags.HideAndDontSave;
+        var cam=cameraGo.AddComponent<Camera>();
+        cam.transform.position=new Vector3(0,1000,-10);
+        cam.clearFlags=CameraClearFlags.SolidColor;cam.backgroundColor=Color.clear;
+        cam.cullingMask=1<<31;cam.orthographic=true;cam.orthographicSize=512;
+        cam.nearClipPlane=.1f;cam.farClipPlane=20;cam.targetTexture=rt;
+        canvasGo.layer=31;
+        var canvas=canvasGo.AddComponent<Canvas>();canvas.renderMode=RenderMode.WorldSpace;canvas.worldCamera=cam;
+        canvasGo.transform.position=new Vector3(0,1000,0);
+        canvasGo.GetComponent<RectTransform>().sizeDelta=new Vector2(1024,1024);
+        var child=new GameObject("Label",typeof(RectTransform));child.layer=31;
+        child.transform.SetParent(canvasGo.transform,false);
+        var text=child.AddComponent<UnityEngine.UI.Text>();
+        text.rectTransform.anchoredPosition=new Vector2(-22,43);text.rectTransform.sizeDelta=new Vector2(510,160);
+        text.font=font;text.supportRichText=false;text.fontStyle=FontStyle.Bold;
+        text.alignment=TextAnchor.MiddleCenter;text.horizontalOverflow=HorizontalWrapMode.Overflow;
+        text.text=plateText;text.fontSize=128;
+        if(text.preferredWidth>500)text.fontSize=Mathf.FloorToInt(128*500/text.preferredWidth);
+        Canvas.ForceUpdateCanvases();cam.Render();
+        RenderTexture.active=rt;texture.ReadPixels(new Rect(0,0,1024,1024),0,0);texture.Apply();
+        var pixels=texture.GetPixels32();
+        if(pixels.Count(v=>v.a>20)<64)throw new Exception("铭牌文字未绘制");
+        for(int j=0;j<pixels.Length;j++)pixels[j]=new Color32(255,255,255,pixels[j].a);
+        texture.SetPixels32(pixels);texture.Apply();File.WriteAllBytes(file,texture.EncodeToPNG());
+    }finally{
+        RenderTexture.active=previous;
+        UnityEngine.Object.DestroyImmediate(cameraGo);UnityEngine.Object.DestroyImmediate(canvasGo);
+        RenderTexture.ReleaseTemporary(rt);UnityEngine.Object.DestroyImmediate(texture);UnityEngine.Object.DestroyImmediate(font);
+    }
+    AssetDatabase.ImportAsset(file,ImportAssetOptions.ForceSynchronousImport);
+    var importer=(TextureImporter)AssetImporter.GetAtPath(file);
+    importer.sRGBTexture=false;importer.alphaIsTransparency=true;importer.mipmapEnabled=true;
+    importer.streamingMipmaps=true;importer.textureCompression=TextureImporterCompression.Uncompressed;
+    importer.SaveAndReimport();
+    var clone=new Material(material);clone.SetTexture(mask,AssetDatabase.LoadAssetAtPath<Texture2D>(file));
+    AssetDatabase.CreateAsset(clone,dir+"/NamePlate.mat");pin.sharedMaterial=clone;Mark(pin);
+ }
+ var list=top;int page=0;
+ for(int i=0;i<=parts.Count;i++){
+    if(i==0||list.Count==7&&i<parts.Count||list.Count==8){
+        var sub=ScriptableObject.CreateInstance(menu.GetType());
+        var next=(IList)Get(sub,"controls");
+        if(list.Count==8){next.Add(list[7]);list.RemoveAt(7);}
+        var folder=Activator.CreateInstance(ct);
+        Set(folder,"name",page==0?"换装":"下一页");EnumSet(folder,"type","SubMenu");
+        Set(folder,"subMenu",sub);list.Add(folder);
+        AssetDatabase.CreateAsset(sub,dir+"/Page"+(page++)+".asset");
+        list=next;
+    }
+    var item=Activator.CreateInstance(ct);Set(item,"name",i==0?"原装":labels[accepted[i-1]]);
+    EnumSet(item,"type","Toggle");
+    var p=Activator.CreateInstance(ct.GetField("parameter",flags).FieldType);
+    Set(p,"name",key);Set(item,"parameter",p);Set(item,"value",(float)i);list.Add(item);
+ }
+ for(int i=0;i<page;i++){
+    var sub=AssetDatabase.LoadAssetAtPath<ScriptableObject>(dir+"/Page"+i+".asset");
+    EditorUtility.SetDirty(sub);AssetDatabase.SaveAssetIfDirty(sub);
+ }
+ AssetDatabase.CreateAsset(menu,dir+"/Menu.asset");AssetDatabase.CreateAsset(pars,dir+"/Parameters.asset");
+ Set(desc,"expressionsMenu",menu);Set(desc,"expressionParameters",pars);Set(desc,"customExpressions",true);Mark(desc);
+ var fx=UnityEditor.Animations.AnimatorController.CreateAnimatorControllerAtPath(dir+"/Wardrobe.controller");
+ fx.AddParameter(key,AnimatorControllerParameterType.Int);
+ var machine=fx.layers[0].stateMachine;
+ var footProfiles=new System.Collections.Generic.List<string>();
+ var proxies=parts.Select(part=>WearableProxies(part)).ToArray();
+ var bodies=original.Where(b=>b.sharedMesh&&b.sharedMesh.GetBlendShapeIndex("foot_high_heels")>=0).ToArray();
+ var body=bodies.Length==1?bodies[0]:null;
+ Func<SkinnedMeshRenderer,Vector3[]> baked=s=>{
+    var mesh=new Mesh();
+    try{
+        s.BakeMesh(mesh);
+        var mat=root.transform.worldToLocalMatrix*s.localToWorldMatrix;
+        return mesh.vertices.Select(v=>mat.MultiplyPoint3x4(v)).ToArray();
+    }finally{UnityEngine.Object.DestroyImmediate(mesh);}
+ };
+ // Tip height matters for raised heels even when toe depth happens to match.
+ Func<Vector3[],Vector3> toe=vertices=>{
+    var points=vertices.Where(v=>v.y>=-.12f&&v.y<.16f).OrderByDescending(v=>v.z).ToArray();
+    return points.Length<20?Vector3.zero:new Vector3(points.Min(v=>v.y),points.Take(16).Average(v=>v.y),points[0].z);
+ };
+ for(int i=0;i<=parts.Count;i++){
+    var clip=new AnimationClip{name="Look"+i};
+    for(int j=0;j<parts.Count;j++){
+        int visible=i==j+1?1:0;
+        Curve(clip,root.transform,parts[j].transform,typeof(GameObject),"m_IsActive",visible);
+        foreach(var proxy in proxies[j])
+            Curve(clip,root.transform,proxy,typeof(GameObject),"m_IsActive",visible);
+    }
+    foreach(var r in wear)Curve(clip,root.transform,r,typeof(SkinnedMeshRenderer),"m_Enabled",i==0&&r.enabled?1:0);
+    foreach(var b in original.Where(s=>s.sharedMesh)){
+        int shrink=b.sharedMesh.GetBlendShapeIndex("shrink_default_outfit");
+        if(shrink>=0)Curve(clip,root.transform,b,typeof(SkinnedMeshRenderer),"blendShape.shrink_default_outfit",i==0?b.GetBlendShapeWeight(shrink):0);
+    }
+    if(body&&repair){
+        var shapes=new[]{"foot_heels","foot_high_heels"}.Select(b=>body.sharedMesh.GetBlendShapeIndex(b)).Where(b=>b>=0).ToArray();
+        var originalValues=shapes.Select(b=>body.GetBlendShapeWeight(b)).ToArray();
+        var values=originalValues.ToArray();
+        bool closedBoot=false;
+        if(i>0){
+            var layers=parts[i-1].GetComponentsInChildren<SkinnedMeshRenderer>(true).Where(s=>s.enabled&&s.sharedMesh).ToArray();
+            var shoe=layers.Where(s=>System.Text.RegularExpressions.Regex.IsMatch(s.name,@"(?i)heel|boots?|shoes?|パンプス|靴(?!下)"))
+                .Select(s=>toe(baked(s))).Where(v=>v.z>.06f).OrderByDescending(v=>v.z).FirstOrDefault();
+            if(shoe.z>.06f){
+                var neutral=baked(body);var startTip=toe(neutral);
+                // A boot must cover both feet and extend up the shins. Never
+                // apply an occlusion shape based on heel height alone.
+                closedBoot=layers.Any(r=>{
+                    if(!System.Text.RegularExpressions.Regex.IsMatch(r.name,@"(?i)boots?|ブーツ|长靴")||
+                       System.Text.RegularExpressions.Regex.IsMatch(r.name,@"(?i)open|sandal|peep|露趾"))return false;
+                    var points=baked(r);
+                    return new[]{-1f,1f}.All(side=>{
+                        var foot=points.Where(v=>side*v.x>0).ToArray();
+                        return foot.Count(v=>v.y>.16f&&v.y<.26f)>30 &&
+                               foot.Count(v=>v.z>shoe.z-.027f&&v.y>shoe.x+.012f&&v.y<.095f)>24;
+                    });
+                });
+                Func<Vector3,float> loss=v=>Mathf.Abs(v.y-shoe.y-.005f)
+                    +Mathf.Max(0,v.z-shoe.z+.003f)*2+Mathf.Max(0,shoe.x+.005f-v.x)*4;
+                float best=loss(startTip);
+                var fitted=neutral;
+                if(startTip.z-shoe.z>.002f||startTip.y-shoe.y>.025f){
+                    foreach(int level in new[]{20,40,60,80,90,100})for(int k=0;k<shapes.Length;k++){
+                        for(int j=0;j<shapes.Length;j++)body.SetBlendShapeWeight(shapes[j],j==k?level:0);
+                        var trial=baked(body);var tip=toe(trial);
+                        if(tip.x<shoe.x+.002f||tip.z<shoe.z-.035f||loss(tip)>=best-.001f)continue;
+                        best=loss(tip);fitted=trial;
+                        for(int j=0;j<shapes.Length;j++)values[j]=j==k?level:0;
+                    }
+                    for(int j=0;j<shapes.Length;j++)body.SetBlendShapeWeight(shapes[j],originalValues[j]);
+                }
+                if(fitted!=neutral){
+                    var indices=Enumerable.Range(0,neutral.Length).Where(n=>neutral[n].y<.22f).ToArray();
+                    foreach(var sock in layers.Where(r=>System.Text.RegularExpressions.Regex.IsMatch(r.name,@"(?i)stocking|socks?|tights|ストッキング|靴下|丝袜"))){
+                        var positions=baked(sock);var sockTip=toe(positions);
+                        if(sockTip.z<.06f||Mathf.Abs(sockTip.y-startTip.y)>.015f)continue;
+                        var vertices=sock.sharedMesh.vertices;
+                        var inverse=(root.transform.worldToLocalMatrix*sock.localToWorldMatrix).inverse;
+                        int moved=0;
+                        for(int n=0;n<positions.Length;n++){
+                            var v=positions[n];if(v.y>.2f)continue;
+                            float sum=0;var offset=Vector3.zero;
+                            foreach(int b in indices){
+                                if(neutral[b].x*v.x<0)continue;
+                                float d=(neutral[b]-v).sqrMagnitude;
+                                if(d>.000625f)continue;
+                                float weight=1f/(d+.000004f);
+                                offset+=(fitted[b]-neutral[b])*weight;sum+=weight;
+                            }
+                            if(sum<=0)continue;
+                            var delta=offset/sum*Mathf.InverseLerp(.2f,.14f,v.y);
+                            if(delta.sqrMagnitude<.00000001f)continue;
+                            vertices[n]+=inverse.MultiplyVector(delta);moved++;
+                        }
+                        if(moved==0)continue;
+                        Guard();
+                        var copyMesh=UnityEngine.Object.Instantiate(sock.sharedMesh);
+                        copyMesh.vertices=vertices;copyMesh.RecalculateBounds();
+                        AssetDatabase.CreateAsset(copyMesh,dir+"/Hosiery"+i+"_"+footProfiles.Count+".asset");
+                        sock.sharedMesh=copyMesh;Mark(sock);
+                        footProfiles.Add(i+" "+sock.name+" 同步脚型 "+moved);
+                    }
+                }
+            }
+        }
+        int hide=body.sharedMesh.GetBlendShapeIndex("shrink_foot");
+        if(hide>=0){
+            float weight=closedBoot?100:body.GetBlendShapeWeight(hide);
+            Curve(clip,root.transform,body,typeof(SkinnedMeshRenderer),"blendShape.shrink_foot",weight);
+            if(closedBoot)footProfiles.Add(i+" 闭合长靴 shrink_foot=100");
+        }
+        for(int k=0;k<shapes.Length;k++){
+            var shape=body.sharedMesh.GetBlendShapeName(shapes[k]);
+            Curve(clip,root.transform,body,typeof(SkinnedMeshRenderer),"blendShape."+shape,values[k]);
+            if(values[k]!=originalValues[k])footProfiles.Add(i+" "+shape+"="+values[k]);
+        }
+    }
+    AssetDatabase.CreateAsset(clip,dir+"/Look"+i+".anim");
+    var state=machine.AddState(clip.name);state.motion=clip;state.writeDefaultValues=false;
+    if(i==0)machine.defaultState=state;
+    var edge=machine.AddAnyStateTransition(state);
+    edge.hasExitTime=false;edge.duration=0;edge.canTransitionToSelf=false;
+    edge.AddCondition(UnityEditor.Animations.AnimatorConditionMode.Equals,i,key);
+    EditorUtility.SetDirty(edge);EditorUtility.SetDirty(state);
+ }
+ EditorUtility.SetDirty(machine);EditorUtility.SetDirty(fx);AssetDatabase.SaveAssetIfDirty(fx);
+ var merge=root.AddComponent(Find("nadena.dev.modular_avatar.core.ModularAvatarMergeAnimator"));
+ Set(merge,"animator",fx);EnumSet(merge,"layerType","FX");EnumSet(merge,"pathMode","Absolute");
+ Guard();var dest=dir+"/Wardrobe.prefab";SaveCandidate(root,dest);
+ return new{dest,key,cost,page,plateText,faceShapes,faceWeights,feet=footProfiles.ToArray(),accepted=accepted.ToArray(),skipped=skipped.ToArray(),
+    gated=proxies.SelectMany(group=>group).Select(t=>PathOf(t,root)).ToArray(),
+    hidden=wear.Select(r=>PathOf(r,root)).ToArray(),stamp=Stamp(dest)};
+}finally{PrefabUtility.UnloadPrefabContents(root);}

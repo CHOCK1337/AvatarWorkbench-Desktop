@@ -8,7 +8,7 @@ import time
 
 from PySide6.QtCore import QCoreApplication, QLockFile, QObject, QProcess, QTimer, Signal
 
-from services import antigravity_session as policy
+from services import antigravity_session as policy, mochi, team
 from services.paths import get_editor_dir, read_json_safe, resolve_workbench_space
 from .workers import run_async
 
@@ -17,7 +17,9 @@ class ManagedRun(QObject):
     changed = Signal()
     PERMISSION_SECONDS = 90
 
-    def __init__(self, state, project, entry, *, fresh=False):
+    progress = Signal(str)
+
+    def __init__(self, state, project, entry, *, fresh=False, auto_fit=False):
         super().__init__(state)
         self.state, self.project, self.entry = state, Path(project).resolve(), entry
         self.space = resolve_workbench_space(str(self.project))
@@ -27,6 +29,15 @@ class ManagedRun(QObject):
         self.status = "打开或连接 Unity，等待编译"
         self.cancelled = threading.Event()
         self.fresh = fresh
+        self.dual = team.enabled(entry)
+        self.auto_fit = auto_fit or self.dual
+        self.plan = None
+        self.studio_ready = False
+        self.lease_owner = None
+        self.converting = False
+        self.tool_errors = 0
+        self.empty_retried = False
+        self.progress.connect(self._status)
         self.resume_id = ""
         self.replay = ""
         self.calls = {}
@@ -55,7 +66,9 @@ class ManagedRun(QObject):
 
     def begin(self):
         self.original = policy.verify(self.project, self.entry)
-        if not self.fresh:
+        self.dual = team.enabled(self.original)
+        self.auto_fit = self.auto_fit or self.dual
+        if not self.fresh and not self.dual:
             self.resume_id = policy.previous_session(self.space, self.original)
             if self.entry.get("has_session") and not self.resume_id:
                 raise ValueError("原会话记录已丢失，请刷新并明确选择新会话。")
@@ -64,8 +77,25 @@ class ManagedRun(QObject):
             raise ValueError("这个工程已有托管任务，请先查看原任务。")
         QCoreApplication.instance().aboutToQuit.connect(self.shutdown)
         self.timer.start()
-        run_async(policy.prepare, self.state.editions, self.project, self.entry, self.cancelled,
+        run_async(self._prepare, policy.prepare,
                   on_success=self._launch, on_error=lambda exc: self.stop(str(exc)), owner=self)
+
+    def _prepare(self, connect):
+        command, servers = connect(self.state.editions, self.project, self.entry, self.cancelled)
+        plan = None
+        if self.auto_fit:
+            def guard():
+                if self.cancelled.is_set() or self._blocked():
+                    raise ValueError("已停止准备，操作权或绑定变化")
+                if policy.identity(policy.verify(self.project, self.entry)) != policy.identity(self.original):
+                    raise ValueError("原需求已变化，已停止准备")
+            plan = mochi.prepare(self.project, self.original, guard, self.progress.emit)
+            if plan and plan["outfits"]:
+                servers.append(mochi.server(plan, servers[0]["command"], self.space))
+            if plan:
+                for note in plan["log"]:
+                    self.progress.emit(note)
+        return command, servers, plan
 
     def _launch(self, result):
         if not self.running:
@@ -73,12 +103,23 @@ class ManagedRun(QObject):
         if self._blocked():
             self.stop("已停止 · 人工接管或绑定变化")
             return
-        self.command, self.servers = result
+        self.command, self.servers, self.plan = result
+        if self.dual:
+            run_async(team.run, self.project, self.original, self.plan, self.command,
+                      cancelled=self.cancelled.is_set, progress=self.progress.emit,
+                      on_success=self._team_complete, on_error=lambda e: self.stop("托管暂停 · "+str(e)[:240]),
+                      owner=self)
+            return
         self.connected_at = time.monotonic()
         self._status("恢复原会话" if self.resume_id else "连接 Antigravity")
         self.proc.start(self.command[0], [*self.command[1:], "acp", "--stdio"])
 
+    def _team_complete(self, result):
+        self.answer = str(Path(result["report"])/"summary.html")
+        self.stop("本地装配结束 · "+("待复核" if result["status"]=="review" else "已完成")+" · "+self.answer)
+
     def _status(self, text):
+        self.last = time.monotonic()
         self.status = text
         self.log = (self.log + [time.strftime("%H:%M:%S  ") + text])[-60:]
         self.changed.emit()
@@ -129,7 +170,18 @@ class ManagedRun(QObject):
                 elif kind in ("tool_call", "tool_call_update") and update.get("toolCallId"):
                     cid = update["toolCallId"]
                     if update.get("status") in ("completed", "failed"):
-                        self.calls.pop(cid, None)
+                        call = self.calls.pop(cid, {})
+                        raw = call.get("rawInput") or {}
+                        if policy.failed_result(update):
+                            self.tool_errors += 1
+                            self._status("工具内部执行失败 · "+str(call.get("name","Unity"))[:48])
+                        elif self.plan and isinstance(raw, dict) and update.get("status") == "completed":
+                            action = call.get("name","")
+                            for prefix in ("mcp__awb_workbench__", "mcp_awb_workbench_", "mcp__awb_mochi__", "mcp_awb_mochi_"):
+                                if action.startswith(prefix):
+                                    raw = dict(ToolName=action[len(prefix):], Arguments=raw)
+                                    break
+                            self._track_result(raw, update)
                     else:
                         info = self.calls.setdefault(cid, {})
                         info.update({k: update[k] for k in ("name", "kind", "rawInput") if update.get(k) is not None})
@@ -194,11 +246,53 @@ class ManagedRun(QObject):
             if result.get("stopReason") != "end_turn":
                 self.stop("本轮中断，请查看记录")
             elif status == "addressed":
-                self.stop("AI 已回复，请核对效果")
+                self.studio_ready = bool(self.plan and self.plan.get("studio") and not self.pending
+                                         and not self.tool_errors
+                                         and policy.identity(row) == policy.identity(self.original))
+                self.stop("工具曾返回内部错误，暂停自动装配，请核对结果" if self.tool_errors else "AI 已回复，请核对效果")
             elif status == "waiting_user":
                 self.stop("需要你处理，请查看收件箱")
+            elif (not self.empty_retried and not self.answer.strip() and not self.pending
+                  and not self.calls and not self.converting and not self.lease_owner and not self._blocked()
+                  and status == "waiting_antigravity" and not row.get("execution_started")
+                  and not self.allowed and not self.skipped and not self.tool_errors):
+                self.empty_retried = True
+                self._status("本轮空返回且未接单，正在恢复同一会话")
+                self._send()
             else:
                 self.stop("本轮已结束，未收到完成回执，请查看记录")
+
+    def _track_result(self, raw, update):
+        tool = raw.get("ToolName")
+        args = raw.get("Arguments", {})
+        if not isinstance(args, dict):
+            return
+        if tool == "consumer_lease" and args.get("action") in ("busy","connect"):
+            self.lease_owner = args.get("session")
+            if args["action"]=="busy" and policy.mark_busy(self.space,self.original,self.lease_owner):
+                self._status("已接单 · 正在处理原需求")
+        if tool == "feedback_ack" and args.get("id") == self.fid:
+            self.lease_owner = args.get("session")
+        if tool in ("convert_outfit", "conversion_status"):
+            for item in update.get("content") or []:
+                try:
+                    result = json.loads(item["content"]["text"])
+                except (ValueError, TypeError, KeyError):
+                    continue
+                if isinstance(result, dict) and type(result.get("running")) is bool:
+                    self.converting = result["running"]
+                    if result.get("output"):
+                        self._status("已转换 · " + Path(result["output"]).name)
+                    elif self.converting:
+                        self._status("正在转换 · " + str(result.get("status") or "MochiFitter")[:80])
+        if tool == "try_on":
+            for item in update.get("content") or []:
+                try:
+                    result = json.loads(item["content"]["text"])
+                except (ValueError, TypeError, KeyError):
+                    continue
+                if isinstance(result, dict) and result.get("preview"):
+                    self._status("已另存试穿副本 · " + Path(result["preview"]).name)
 
     def _send(self):
         current = policy.verify(self.project, self.entry)
@@ -212,7 +306,8 @@ class ManagedRun(QObject):
         self._status(("已请求继续 · " if self.resume_id else "已发送，等待读取 · ") + (self.mode or "客户端默认模式"))
         self._write(id=4, method="session/prompt", params={"sessionId": self.session,
                     "prompt": [{"type": "text", "text": policy.prompt(self.project, self.fid,
-                                 bool(self.resume_id or self.fresh or self.entry["status"] != "waiting_antigravity"))}]})
+                                 bool(self.resume_id or self.fresh or self.entry["status"] != "waiting_antigravity"),
+                                 self.plan)}]})
 
     def _permission(self, num, params):
         if (not self.sent or params.get("sessionId") != self.session or num in self.pending
@@ -228,7 +323,7 @@ class ManagedRun(QObject):
         self.pending[num] = (call, options, time.monotonic() + self.PERMISSION_SECONDS)
         if (consistent and policy.option(options, "allow_once") and
                 (policy.routine_read(call, self.project, self.files)
-                 or policy.routine_query(call, self.project, self.fid))):
+                 or policy.routine_query(call, self.project, self.fid, self.plan))):
             self.decide(num, True)
         else:
             self._status("等待单次授权，超时自动跳过")
@@ -266,7 +361,7 @@ class ManagedRun(QObject):
             self.stop("已停止 · 人工接管或绑定变化")
         elif not self.sent and self.connected_at and now - self.connected_at > 120:
             self.stop("连接超时，请检查登录或服务状态")
-        elif now - self.last > 600 or now - self.started > 7200:
+        elif now - self.last > (1080 if self.dual else 600) or now - self.started > 7200:
             self.stop("托管超时，请核对收件箱与 Unity")
         else:
             for num, (_, _, deadline) in list(self.pending.items()):
@@ -286,10 +381,21 @@ class ManagedRun(QObject):
                 self.expected = 1
                 self.replay = ""
                 self.buffer.clear()
-                QTimer.singleShot(1500, self, lambda: self._launch((self.command, self.servers)))
+                QTimer.singleShot(1500, self, lambda: self._launch((self.command, self.servers, self.plan)))
                 return
             self.stop("Antigravity 提前退出，未确认执行结果")
+        if self.plan and self.lease_owner and not self.converting and not self._blocked():
+            try:
+                policy.release_ended(self.space, self.fid, self.lease_owner)
+            except (OSError, ValueError) as exc:
+                self.state.notify("释放操作权失败 " + str(exc), "warn")
+                self.studio_ready = False
         self.lock.unlock()
+        if self.studio_ready and not self.converting and not self._blocked():
+            self.studio_ready = False
+            row = read_json_safe(self.space / "feedback" / (self.fid + ".json"), {})
+            if row.get("status") == "addressed" and policy.identity(row) == policy.identity(self.original):
+                self.state.studio_requested.emit(str(self.project), self.original)
 
     def stop(self, reason="已停止托管"):
         if not self.running:

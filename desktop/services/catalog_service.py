@@ -336,9 +336,11 @@ def _index(library_stamp, sources_stamp, project_path, allowlist, grouped):
     unique = {}
     for row in lib["items"] + src_items:
         unique.setdefault(row["id"], row)
-    rows = list(unique.values())
-    if grouped:
-        rows = group_items(rows)
+    rows = group_items(list(unique.values()))
+    if not grouped:
+        # The same concrete variant must keep its category when toggling 逐文件.
+        members = {v["id"]: v for family in rows for v in family.get("variants", [family])}
+        rows = [members[key] for key in unique]
     resolve_covers(rows, unique.values())
     counts = dict.fromkeys(ALL_CATEGORIES, 0)
     counts["全部"] = len(rows)

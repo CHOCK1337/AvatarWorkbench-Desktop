@@ -32,6 +32,7 @@ class AppState(QObject):
     update_status_changed = Signal(str, object)
     request_app_quit = Signal()
     managed_changed = Signal()
+    studio_requested = Signal(str, object)
 
     def __init__(
         self,
@@ -70,11 +71,11 @@ class AppState(QObject):
         path = project or self.active_project
         return self._managed.get(normalize_path_key(str(path))) if path else None
 
-    def start_managed(self, project, entry, *, fresh=False):
+    def start_managed(self, project, entry, *, fresh=False, auto_fit=False):
         prev = self.managed(project)
         if prev and prev.running:
             raise ValueError("已有托管任务，请先查看原任务。")
-        job = ManagedRun(self, project, entry, fresh=fresh)
+        job = ManagedRun(self, project, entry, fresh=fresh, auto_fit=auto_fit)
         try:
             job.begin()
         except (ValueError, OSError):

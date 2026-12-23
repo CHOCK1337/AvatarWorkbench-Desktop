@@ -497,6 +497,10 @@ def write_update_manifest(output_dir: Path, record: dict, release_date: str) -> 
     exe_name = record["file"]
     notes = (
         f"## Avatar Workbench Desktop v{ver}\n\n"
+        "- 素材库修复扫描结果截断和素体漏识别，同款衣装按适配素体合并展示。\n"
+        "- 新增独立 MochiFitter 库，可导入自备的转换器和 Profile，预检后按需准备本单所用文件。\n"
+        "- 自动装配在副本上生成换装菜单、检查穿插和贴图预算，支持 SDK 本地构建。\n"
+        "- Antigravity 增加 Neon 与 Helium 双模型托管试用，转换回执中断后先核对原任务进度。\n"
         "- 改模中断后可从收件箱继续原任务。自动打开原 Unity 工程，恢复已记录的 Antigravity 会话。\n"
         "- 修复输入「继续」生成空任务，以及部分版本无法识别工作台只读查询的问题。\n"
         "- Antigravity 可在工作台内托管，直接连接本工程的工作台与 Unity 服务，保留交互终端选项。\n"

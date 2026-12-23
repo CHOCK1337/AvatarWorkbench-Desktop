@@ -13,6 +13,8 @@ VERSION_FILE = Path(os.environ["AW_VERSION_FILE"]) if os.environ.get("AW_VERSION
 BUILD_META_FILE = Path(os.environ["AW_BUILD_META_FILE"]) if os.environ.get("AW_BUILD_META_FILE") else None
 
 datas = [
+    (str(SPEC_DIR / "services" / "mochi_bridge.py"), "services"),
+    (str(SPEC_DIR / "services" / "studio_steps" / "*.cs.txt"), "services/studio_steps"),
     (str(ICON_PATH), "."),
     (str(SPEC_DIR / "assets" / "studio-avatar.png"), "assets"),
     (str(SPEC_DIR / "assets" / "salt-hoodie.png"), "assets"),

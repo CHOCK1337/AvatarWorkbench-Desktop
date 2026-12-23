@@ -5,10 +5,11 @@ from datetime import datetime
 from pathlib import Path
 import time
 
-from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -25,11 +26,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from services import antigravity_session as policy, quick_start, workbench_service
+from services import antigravity_session as policy, quick_start, workbench_service, team, studio
 from ..icons import get_emblem_pixmap, get_icon
 from ..state import AppState
 from ..theme import COLORS
 from ..widgets.annotator import ANNOTATION_COLORS, ScreenshotAnnotatorWidget
+from ..widgets.auto_studio import show_studio
 from ..workers import run_async
 
 STATUS_META = {
@@ -453,6 +455,10 @@ class WorkbenchView(QWidget):
         title.setStyleSheet(f"font-size: 13px; font-weight: 700; color: {COLORS['text']}; border: none; background: transparent;")
         top.addWidget(title)
         top.addStretch(1)
+        studio_button = QPushButton("自动装配")
+        studio_button.setToolTip("选择本体与衣装、生成菜单、修穿模、查看验收或继续断点")
+        studio_button.clicked.connect(lambda: show_studio(self, self.state.active_project))
+        top.addWidget(studio_button)
         self._lease_pill = _make_pill("空闲 · 等待任务", "muted")
         top.addWidget(self._lease_pill)
         lay.addLayout(top)
@@ -612,18 +618,26 @@ class WorkbenchView(QWidget):
         box.setTextFormat(Qt.PlainText)
         box.setText(f"{self._task_label(entry)} · {entry['id'][:7]}\n{Path(project).name}")
         restoring = entry.get("has_session")
+        dual = team.enabled(entry)
         message = ("将加载原会话并核对进度。" if restoring else "尚无可恢复的会话，将用原需求启动新会话。")
         box.setInformativeText(message + "如 Unity 已关闭，会自动打开该工程。\n"
             "请确保旧窗口已停止。发送后将使用 Antigravity 额度并允许工程内编辑，其他授权 90 秒后跳过。")
-        go = box.addButton("恢复原会话" if restoring else "启动并发送", QMessageBox.AcceptRole)
-        fresh = box.addButton("改用新会话", QMessageBox.ActionRole) if restoring else None
+        if dual:
+            box.setInformativeText("Neon 指挥 Helium XHigh。将核对原工单、素材和已有产物，未完成的模型请求会使用 Antigravity 额度。仅在本地工作副本执行，不上传。")
+        go = box.addButton(("从断点继续" if dual else "恢复原会话") if restoring else "启动并发送", QMessageBox.AcceptRole)
+        fit = QCheckBox("自动匹配并导入本地 MochiFitter、Profile 和匹配衣装")
+        if not dual and policy.mochi.routes(entry)[1]:
+            fit.setChecked(bool((entry.get("assembly") or {}).get("fitting")))
+            box.setCheckBox(fit)
+            box.setDetailedText("仅在本工程使用已核验的本地转换器。允许 AI 选择本单衣装执行官方转换、查询状态、截取场景及回写进度。保留原件，不自动升级。")
+        fresh = box.addButton("改用新会话", QMessageBox.ActionRole) if restoring and not dual else None
         cancel = box.addButton("取消", QMessageBox.RejectRole)
         box.setDefaultButton(cancel)
         box.exec()
         if box.clickedButton() is not go and (not fresh or box.clickedButton() is not fresh):
             return
         try:
-            self.state.start_managed(project, entry, fresh=box.clickedButton() is fresh)
+            self.state.start_managed(project, entry, fresh=box.clickedButton() is fresh, auto_fit=fit.isChecked())
             return True
         except (ValueError, OSError) as exc:
             self.state.notify(str(exc), "warn")
@@ -952,7 +966,8 @@ class WorkbenchView(QWidget):
 
             expanded = fid in self._expanded_ids
             text = str(f.get("message") or "(无文字描述)")
-            short = f.get("host") == "antigravity" and (len(text) > 72 or "\n" in text)
+            fitting = (f.get("assembly") or {}).get("fitting")
+            short = (f.get("host") == "antigravity" or bool(fitting)) and (len(text) > 72 or "\n" in text)
             msg = QLabel(text.splitlines()[0][:65] + "…" if short and not expanded else text)
             msg.setTextFormat(Qt.PlainText)
             msg.setWordWrap(True)
@@ -1005,6 +1020,40 @@ class WorkbenchView(QWidget):
                 ml.setStyleSheet(f"color: {COLORS['faint']}; font-size: 12px; border: none; background: transparent;")
                 cl.addWidget(ml)
 
+            if fitting:
+                receipt = f.get("fit_receipt") or {}
+                steps = fitting.get("steps", [])
+                lines = [f"适配方案 · {fitting.get('target', '待确认')}    同款换版 {sum(bool(s.get('switched')) for s in steps)} 件"]
+                if expanded:
+                    for step in steps:
+                        title = step["original"]
+                        if step["switched"]:
+                            title += " → " + step["selected"]
+                        item = step["item"]
+                        result = receipt.get("items", {}).get(item, {})
+                        state = result.get("phase") or ("已导入 · 待转换" if item in receipt.get("prepared", [])
+                                                       else step["reason"])
+                        lines.append(f"【{step['mode']}】{title}\n{state}")
+                    lines.extend(fitting.get("notes", []))
+                    lines.extend(receipt.get("notes", []))
+                detail = QLabel("\n".join(lines))
+                detail.setTextFormat(Qt.PlainText)
+                detail.setWordWrap(True)
+                detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                cl.addWidget(detail)
+                if expanded and team.enabled(f):
+                    latest = studio.last(self.state.active_project)
+                    if latest.get("job", {}).get("origin") == fid:
+                        report = Path(latest["report"])/"summary.html"
+                        if report.is_file():
+                            preview = QPushButton("查看候选与验收图")
+                            preview.clicked.connect(lambda _=False, file=report: QDesktopServices.openUrl(QUrl.fromLocalFile(str(file))))
+                            cl.addWidget(preview)
+                elif expanded and any(v.get("preview") for v in receipt.get("items", {}).values()):
+                    assemble = QPushButton("用试穿结果装配")
+                    assemble.clicked.connect(lambda checked=False, row=f, project=self.state.active_project:
+                                             show_studio(self, project, row))
+                    cl.addWidget(assemble)
             if expanded and f.get("reply"):
                 rl = QLabel(str(f["reply"]))
                 rl.setTextFormat(Qt.PlainText)
@@ -1024,11 +1073,11 @@ class WorkbenchView(QWidget):
             act = QHBoxLayout()
             act.addStretch(1)
             if policy.resumable(f) and "antigravity" in self.state.editions:
-                manage = QPushButton("恢复会话" if f.get("has_session") else "托管运行")
+                manage = QPushButton(("从断点继续" if team.enabled(f) else "恢复会话") if f.get("has_session") else "托管运行")
                 manage.setProperty("compact", "true")
                 manage.clicked.connect(lambda _c, entry=f: self._start_run(entry))
                 act.addWidget(manage)
-            if short or f.get("reply") or f.get("notice"):
+            if short or fitting or f.get("reply") or f.get("notice"):
                 btn_tog = QPushButton("收起详情" if expanded else "展开详情" if short else "展开回复")
                 btn_tog.setProperty("variant", "ghost")
                 btn_tog.setProperty("compact", "true")

@@ -1,0 +1,143 @@
+Guard();
+using(var probe=new Probe(source)){
+var root=probe.root;
+var graph=UnityEngine.Playables.PlayableGraph.Create("AWB wardrobe acceptance");
+try{
+ var raw=root.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+ var proxies=Enumerable.Range(1,count).SelectMany(slot=>{
+    var part=root.transform.Find(key+"_"+slot);
+    if(!part)throw new Exception("找不到换装副本 "+slot);
+    return WearableProxies(part.gameObject).Select(t=>new{slot,t,path=PathOf(t,root)});
+ }).ToArray();
+ var leaked=new System.Collections.Generic.HashSet<string>();
+ var before=new{skins=raw.Length,slots=raw.Sum(s=>s.sharedMaterials.Length),triangles=raw.Where(s=>s.sharedMesh).Sum(s=>s.sharedMesh.triangles.Length/3)};
+ Process(root);Guard();
+ var desc=Descriptor(root);
+ var pars=Get(desc,"expressionParameters");
+ var bitCount=(int)pars.GetType().GetMethod("CalcTotalCost",Type.EmptyTypes).Invoke(pars,null);
+ if(bitCount>256)throw new Exception("合并后超出参数预算 "+bitCount);
+ var param=((Array)Get(pars,"parameters")).Cast<object>().Single(p=>p!=null&&(string)Get(p,"name")==key);
+ if(Get(param,"valueType").ToString()!="Int"||(float)Get(param,"defaultValue")!=0)throw new Exception("合并后换装参数发生变化");
+ var toggles=new System.Collections.Generic.Dictionary<int,string>();
+ var visited=new System.Collections.Generic.HashSet<object>();
+ Action<object> visit=null;
+ visit=node=>{
+   if(node==null||!visited.Add(node))return;
+   var items=(IList)Get(node,"controls");
+   if(items.Count>8)throw new Exception("菜单超过每页 8 项");
+   foreach(object item in items){
+      if(item==null)continue;
+      var p=Get(item,"parameter");
+      if(p!=null&&(string)Get(p,"name")==key&&Get(item,"type").ToString()=="Toggle"){
+          toggles.Add((int)(float)Get(item,"value"),(string)Get(item,"name"));
+      }
+      visit(Get(item,"subMenu"));
+   }
+ };
+ visit(Get(desc,"expressionsMenu"));
+ if(toggles.Count!=count+1||!Enumerable.Range(0,count+1).All(i=>toggles.ContainsKey(i)))throw new Exception("换装菜单缺项");
+ var fx=((Array)Get(desc,"baseAnimationLayers")).Cast<object>().Single(l=>Get(l,"type").ToString()=="FX");
+ var controller=(RuntimeAnimatorController)Get(fx,"animatorController");
+ var animator=root.GetComponent<Animator>();
+ var skeleton=animator.isHuman?Enumerable.Range(0,(int)HumanBodyBones.LastBone)
+    .Select(i=>animator.GetBoneTransform((HumanBodyBones)i)).Where(t=>t).Distinct().ToArray():new Transform[0];
+ var rest=skeleton.Select(t=>t.localRotation).ToArray();
+ var positions=skeleton.Select(t=>t.localPosition).ToArray();
+ animator.cullingMode=AnimatorCullingMode.AlwaysAnimate;
+ graph.SetTimeUpdateMode(UnityEngine.Playables.DirectorUpdateMode.Manual);
+ var playable=UnityEngine.Animations.AnimatorControllerPlayable.Create(graph,controller);
+ var output=UnityEngine.Animations.AnimationPlayableOutput.Create(graph,"FX",animator);
+ UnityEngine.Playables.PlayableOutputExtensions.SetSourcePlayable(output,playable);
+ graph.Play();playable.SetBool("IsLocal",true);
+ var skins=root.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+ var issues=Issues(root);
+ if(stream){
+    var bad=root.GetComponentsInChildren<Renderer>(true).SelectMany(r=>r.sharedMaterials)
+      .Where(m=>m).Distinct().SelectMany(m=>m.GetTexturePropertyNameIDs().Select(k=>m.GetTexture(k)))
+      .OfType<Texture2D>().Distinct().Where(t=>t.mipmapCount>1&&!t.streamingMipmaps&&
+         AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(t)) is TextureImporter)
+      .Select(t=>(object)("未启用流送 "+AssetDatabase.GetAssetPath(t))).ToArray();
+    issues=issues.Concat(bad).ToArray();
+ }
+ var signatures=new System.Collections.Generic.Dictionary<int,int[]>();
+ var shots=new System.Collections.Generic.List<string>();
+ var pt=Find("AvatarWorkbench.WorkbenchPreview");
+ Action<string,string,float> capture=(file,focus,angle)=>{
+    // FX-only playback has no locomotion pose. Restore the reference skeleton
+    // for photography, preserving the real wardrobe visibility and shape weights.
+    for(int n=0;n<skeleton.Length;n++){
+        skeleton[n].localPosition=positions[n];skeleton[n].localRotation=rest[n];
+    }
+    var preview=Activator.CreateInstance(pt,true);
+    try{
+        pt.GetMethod("Load").Invoke(preview,new object[]{root});
+        string reason=(string)pt.GetProperty("Error").GetValue(preview);
+        if(!string.IsNullOrEmpty(reason))throw new Exception(reason);
+        pt.GetMethod("SetFocus").Invoke(preview,new object[]{focus});
+        Set(preview,"Yaw",angle);
+        pt.GetMethod("Render").Invoke(preview,new object[]{new Rect(0,0,600,750)});
+        var image=(Texture2D)pt.GetMethod("Capture").Invoke(preview,null);
+        var path=Path.Combine(report,file+".png");
+        try{File.WriteAllBytes(path,image.EncodeToPNG());shots.Add(path);}
+        finally{UnityEngine.Object.DestroyImmediate(image);}
+    }finally{((IDisposable)preview).Dispose();}
+ };
+ var seq=Enumerable.Range(0,count+1).Concat(Enumerable.Range(0,count).Reverse()).Concat(Enumerable.Range(1,count)).Concat(new[]{0}).ToArray();
+ foreach(int i in seq){
+    Guard();playable.SetInteger(key,i);
+    for(int frame=0;frame<38;frame++)graph.Evaluate(1f/60);
+    if(playable.GetInteger(key)!=i)throw new Exception("FX 未响应 "+i);
+    for(int slot=1;slot<=count;slot++){
+        var part=root.transform.Find(key+"_"+slot);
+        if(part&&part.gameObject.activeInHierarchy!=(slot==i))
+            throw new Exception("换装互斥失败 "+toggles[i]+" / "+toggles[slot]);
+    }
+    foreach(var proxy in proxies){
+        if(i!=proxy.slot&&proxy.t&&proxy.t.gameObject.activeInHierarchy&&
+           proxy.t.GetComponentsInChildren<Renderer>().Any(r=>r.enabled))
+            leaked.Add(toggles[i]+" 仍启用 "+toggles[proxy.slot]+" 的挂件 "+proxy.path);
+    }
+    var live=skins.Where(s=>s.enabled&&s.gameObject.activeInHierarchy).Select(s=>s.GetInstanceID()).OrderBy(x=>x).ToArray();
+    if(signatures.ContainsKey(i)){
+        if(!signatures[i].SequenceEqual(live))throw new Exception("重复切换未恢复 "+toggles[i]);
+        continue;
+    }
+    signatures.Add(i,live);
+    if(pt!=null){
+       foreach(int yaw in new[]{0,165})capture("look-"+i+"-"+yaw,"全身",yaw);
+       capture("feet-"+i,"鞋子",38);
+    }
+ }
+ var absent=Enumerable.Range(1,count).Where(i=>!signatures[i].Except(signatures.Where(k=>k.Key!=i).SelectMany(k=>k.Value)).Any()).ToArray();
+ var pins=new System.Collections.Generic.List<object>();
+ if(plateText.Length>0&&pt!=null){
+    var channels=Enumerable.Range(0,playable.GetParameterCount()).Select(j=>playable.GetParameter(j)).ToArray();
+    var mute=channels.SingleOrDefault(c=>c.name=="MuteSelf");
+    var voice=channels.SingleOrDefault(c=>c.name=="Voice");
+    if(mute!=null&&voice!=null&&voice.type==AnimatorControllerParameterType.Float){
+        foreach(int silenced in new[]{0,1})foreach(int volume in new[]{0,1}){
+            Guard();
+            if(mute.type==AnimatorControllerParameterType.Float)playable.SetFloat("MuteSelf",silenced);
+            else if(mute.type==AnimatorControllerParameterType.Bool)playable.SetBool("MuteSelf",silenced==1);
+            else continue;
+            playable.SetFloat("Voice",volume);
+            for(int frame=0;frame<60;frame++)graph.Evaluate(1f/60);
+            var weights=skins.Where(r=>r.sharedMesh).SelectMany(r=>Enumerable.Range(0,r.sharedMesh.blendShapeCount)
+                .Where(n=>System.Text.RegularExpressions.Regex.IsMatch(r.sharedMesh.GetBlendShapeName(n),@"(?i)(nameplate|pin)_(mute|voice)"))
+                .Select(n=>new{shape=r.sharedMesh.GetBlendShapeName(n),weight=r.GetBlendShapeWeight(n)})).ToArray();
+            pins.Add(new{silenced,volume,weights});
+            capture("pin-"+silenced+"-"+volume,"头部",0);
+        }
+    }
+ }
+ var mats=skins.SelectMany(s=>s.sharedMaterials).Where(m=>m).Distinct().ToArray();
+ var tex=mats.SelectMany(m=>m.GetTexturePropertyNames().Select(n=>m.GetTexture(n))).Where(t=>t).Distinct().ToArray();
+ long bytes=tex.Sum(t=>UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong(t));
+ var after=new{skins=skins.Length,slots=skins.Sum(s=>s.sharedMaterials.Length),
+   triangles=skins.Where(s=>s.sharedMesh).Sum(s=>s.sharedMesh.triangles.Length/3),textureBytes=bytes,
+   physBones=root.GetComponentsInChildren<Component>(true).Count(c=>c&&c.GetType().Name=="VRCPhysBone")};
+ return new{before,after,issues=issues.Concat(leaked.Cast<object>()).ToArray(),absent,bitCount,seq,
+   proxies=proxies.Length,trackedProxies=proxies.Count(v=>v.t),leaked=leaked.ToArray(),
+   pins=pins.ToArray(),shots=shots.ToArray(),names=Enumerable.Range(0,count+1).Select(i=>toggles[i]).ToArray()};
+}finally{if(graph.IsValid())graph.Destroy();}
+}

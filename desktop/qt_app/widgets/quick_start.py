@@ -9,8 +9,9 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QPlainTextEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
-from services import project_template as template, quick_start as start
+from services import project_template as template, quick_start as start, fit_plan, mochi_library
 from services.paths import EDITION_LABELS, is_unity_project, normalize_path_key
+from .mochi_library import FitPreviewDialog, MochiLibraryDialog
 from ..workers import run_async
 
 
@@ -37,7 +38,7 @@ class QuickStartDialog(QDialog):
         self.resources = list(state.staged_resources)
         self.refs = list(state.staged_booth_refs)
         self.has_task = bool(self.resources or self.refs)
-        self.resize(626, 590 if self.has_task else 470)
+        self.resize(678, 670 if self.has_task else 470)
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 15, 18, 15)
         root.setSpacing(10)
@@ -93,6 +94,35 @@ class QuickStartDialog(QDialog):
         self.managed.setChecked(True)
         self.managed.setToolTip("用本机 agy 托管本次任务。保留工作台窗口，可最小化。取消勾选使用交互终端。")
         line(form, "AI 客户端", self.hosts, self.headless, self.managed)
+        self.fit_box = QWidget()
+        fit_line = QHBoxLayout(self.fit_box)
+        fit_line.setContentsMargins(0, 0, 0, 0)
+        self.auto_fit = QCheckBox("自动适配")
+        self.auto_fit.setChecked(any(r.get("category") == "素体" for r in self.resources))
+        self.auto_fit.setToolTip("发送前导入已核验的转换器、Profile 和匹配衣装。托管时可执行官方转换、试穿并回写进度。")
+        self.substitute = QCheckBox("允许同款换版本")
+        self.substitute.setToolTip("原版缺适配时优先本体专用版，其次选择本单能覆盖最多衣服的来源。并列时保留原选。")
+        self.substitute.setChecked(True)
+        self.substitute.setEnabled(self.auto_fit.isChecked())
+        self.auto_fit.toggled.connect(self.substitute.setEnabled)
+        self.preview_fit = QPushButton("查看方案")
+        self.preview_fit.clicked.connect(self._preview_fit)
+        self.fit_library = QPushButton("MochiFitter 库")
+        self.fit_library.clicked.connect(self._open_library)
+        fit_line.addWidget(self.auto_fit)
+        fit_line.addWidget(self.substitute)
+        fit_line.addStretch()
+        fit_line.addWidget(self.preview_fit)
+        fit_line.addWidget(self.fit_library)
+        self.fit_box.setVisible(self.has_task)
+        form.addWidget(self.fit_box)
+        self.studio = QCheckBox("托管试穿后自动装配、修穿模、生成菜单并做 SDK 本地构建")
+        self.studio.setChecked(True)
+        self.studio.setToolTip("仅接收能核对本体、衣装和依赖的试穿结果，默认纹理预算 320 MiB。不会上传。")
+        form.addWidget(self.studio)
+        self.team = QCheckBox("Neon 指挥 Helium XHigh · 双模型托管（试用）")
+        self.team.setToolTip("已保存的工作副本 + 官方适配路线。模型选款并提交工单，工作台在副本上执行。")
+        form.addWidget(self.team)
         self.hint = _label("")
         form.addWidget(self.hint)
         if self.has_task:
@@ -111,7 +141,7 @@ class QuickStartDialog(QDialog):
             self.note.setPlaceholderText("补充要求（可选），例如保留原发型、衣服分别做菜单开关")
             self.note.setFixedHeight(60)
             form.addWidget(self.note)
-            self.optimize = QCheckBox("装配后让 AI 自动优化并复查，保留原贴图、表情和菜单")
+            self.optimize = QCheckBox("装配后自动优化并复查，保留原贴图、表情和菜单")
             self.optimize.setChecked(True)
             form.addWidget(self.optimize)
         else:
@@ -149,6 +179,9 @@ class QuickStartDialog(QDialog):
         self.hosts.currentIndexChanged.connect(self._sync)
         self.headless.toggled.connect(self._sync)
         self.managed.toggled.connect(self._sync)
+        self.team.toggled.connect(self._sync)
+        self.studio.toggled.connect(self._sync)
+        self.auto_fit.toggled.connect(self._sync)
         self.open_unity.toggled.connect(self._sync)
         self.auto.toggled.connect(self._sync)
         self._project_changed()
@@ -193,8 +226,13 @@ class QuickStartDialog(QDialog):
         label = EDITION_LABELS.get(host, "客户端")
         auto = self.auto.isEnabled() and self.auto.isChecked()
         self.managed.setVisible(host == "antigravity" and direct and auto and self.has_task)
+        self.studio.setVisible(not self.managed.isHidden() and self.managed.isChecked() and self.auto_fit.isChecked())
+        self.team.setVisible(not self.studio.isHidden() and self.studio.isChecked())
+        self.preview_fit.setEnabled(self.auto_fit.isChecked())
         if host == "dsh":
             hint = f"将接入 DSH 的 {profile} 配置并保留备份。请先关闭 DSH。"
+        elif not self.team.isHidden() and self.team.isChecked():
+            hint = "双模型只接收需求和可选项。需已保存的工作副本。保留工作台窗口，中断后自动核对进度，异常会交回给你。"
         elif not self.managed.isHidden() and self.managed.isChecked():
             hint = "允许工程内编辑，优先使用沙箱自动模式。按需读取插件说明与所选素材。其他授权 90 秒未处理就跳过。"
         else:
@@ -204,6 +242,8 @@ class QuickStartDialog(QDialog):
                 hint += " 未找到客户端，可复制需求手动发送。"
             self.auto.setText(f"就绪后启动 {label} 并发送本次需求" if direct else
                               f"就绪后打开 {label} 并复制需求，由我粘贴发送" if cmd else "就绪后复制需求")
+        if self.has_task and self.auto_fit.isChecked():
+            hint += " 发送前自动导入本地转换器、配置及匹配衣装，缺项单独记录。"
         self.hint.setText(hint)
         self.status.setText("仅在本地工程制作，不上传。AI 使用所选客户端的模型与额度。" if self.has_task
                             else "使用本机 VCC 的 Avatar 模板和 SDK。不会复制旧工程或覆盖同名目录。")
@@ -214,6 +254,24 @@ class QuickStartDialog(QDialog):
 
     def _profile(self):
         return "headless" if self.hosts.currentData() == "dsh" and self.headless.isChecked() else "desktop"
+
+    def _open_library(self):
+        MochiLibraryDialog(self).exec()
+
+    def _preview_fit(self):
+        self.preview_fit.setEnabled(False)
+        current = self.projects.currentData()
+        substitute = self.substitute.isChecked()
+        self.status.setText("核对本地配置与同款版本…")
+        def show(result):
+            if self._stopped:
+                return
+            _, plan = result
+            self.status.setText("核对完成。实际版本与处理步骤将随本单保存。")
+            FitPreviewDialog(plan, self).exec()
+        run_async(fit_plan.build, current, self.resources, substitute, owner=self, bulk=True,
+                  on_success=show, on_error=lambda e: self.status.setText(str(e)),
+                  on_finally=lambda: self.preview_fit.setEnabled(self.auto_fit.isChecked()))
 
     def _job(self, message, fn, done):
         self.status.setText(message)
@@ -228,7 +286,11 @@ class QuickStartDialog(QDialog):
         self.launch = self.open_unity.isChecked()
         self.send = self.launch and self.auto.isChecked()
         self.supervise = self.send and not self.managed.isHidden() and self.managed.isChecked()
+        self.use_fit = self.has_task and self.auto_fit.isChecked()
+        substitute = self.substitute.isChecked()
         self.opt = self.has_task and self.optimize.isChecked()
+        auto_studio = self.supervise and self.use_fit and self.studio.isChecked()
+        team = auto_studio and self.team.isChecked()
         self.description = self.note.toPlainText() if self.has_task else ""
         current = self.projects.currentData()
         folder, name, extras = self.folder.text(), self.name.text(), self.extras.isChecked()
@@ -237,15 +299,25 @@ class QuickStartDialog(QDialog):
         self.manual.hide()
         self.cancel.setText("停止后续步骤")
         def prepare():
-            files = start.selected_files(self.resources)
+            selected, fitting = (fit_plan.build(current, self.resources, substitute)
+                                 if self.use_fit else (self.resources, None))
+            files = start.selected_files(selected)
+            if fitting:
+                mochi_library.verify(fitting.get("packages", []))
+                if auto_studio:
+                    fitting["studio"] = dict(optimize=self.opt, repair=True, sdk=True, budget=320 if self.opt else 0)
+                    if team:
+                        if not current or not any(s["mode"] == "官方" for s in fitting["steps"]):
+                            raise ValueError("双模型试用需要已有的工作副本和匹配的官方路线。可取消双模型继续普通托管。")
+                        fitting["team"] = True
             if not current and self.has_task and not any(r.get("category") == "素体" for r in files):
                 raise ValueError("新工程还没有角色。请在素材库加入一个素体，或选择已有角色的工程。")
             project = Path(current) if current else template.create_project(folder, name, extras)
-            return project, files
+            return project, files, fitting
         self._job("正在检查所选素材和工程…" if current else "正在检查素材并从 VCC 模板创建工程…", prepare, self._prepared)
 
     def _prepared(self, result):
-        self.project, self.frozen = result
+        self.project, self.frozen, self.fitting = result
         path = str(self.project)
         if self.projects.findData(path) < 0:
             self._add_project(self.project)
@@ -311,14 +383,29 @@ class QuickStartDialog(QDialog):
         self.cancel.setText("停止后续步骤")
         self._job("正在保存选定的素材版本和装配计划…",
                   lambda: start.save_request(self.state.editions, self.project, self.host, self.state.allowlist,
-                                             self.frozen, self.refs, self.description, self.opt), self._saved)
+                                             self.frozen, self.refs, self.description, self.opt, self.fitting), self._saved)
 
     def _saved(self, request):
         self.request = request
         self.state.clear_staging()
+        if self.send and self.use_fit and not self.supervise:
+            self.status.setText("需求已保存，正在检查 Unity 和导入匹配包…")
+            run_async(start.prepare_local_fit, self.project, self.host, request["entry"], lambda: self._stopped,
+                      owner=self, on_success=lambda plan: self._dispatch(request) if not self._stopped else None,
+                      on_error=self._fit_failed)
+            return
+        self._dispatch(request)
+
+    def _fit_failed(self, exc):
+        if not self._stopped:
+            self.accept()
+            self.state.navigate_requested.emit("workbench")
+            self.state.notify(f"需求已保存，自动导入中止，客户端未启动。{exc}", "warn")
+
+    def _dispatch(self, request):
         try:
             if self.send and self.supervise:
-                self.state.start_managed(self.project, request["entry"])
+                self.state.start_managed(self.project, request["entry"], auto_fit=self.use_fit)
                 status = "已开始托管，可最小化工作台。关闭工作台将停止本次运行。"
             else:
                 QApplication.clipboard().setText(request["handoff_text"])

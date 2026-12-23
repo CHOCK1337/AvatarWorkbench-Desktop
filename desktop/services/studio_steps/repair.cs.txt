@@ -1,0 +1,98 @@
+Guard();
+using(var probe=new Probe(source)){
+var root=probe.root;
+var candidate=PrefabUtility.LoadPrefabContents(source);
+var rows=new System.Collections.Generic.List<object>();
+int accepted=0,prior=0,remaining=0;
+try{
+ var attachments=Enumerable.Range(1,count)
+    .SelectMany(slot=>WearableProxies(root.transform.Find(key+"_"+slot).gameObject))
+    .ToDictionary(t=>PathOf(t,root));
+ Process(root);
+ var anim=root.GetComponent<Animator>();
+ if(!anim||!anim.isHuman)throw new Exception("需要 Humanoid 骨架");
+ var all=root.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+ var bodies=all.Where(s=>s.sharedMesh&&!PathOf(s,root).StartsWith(key+"_")
+   &&System.Text.RegularExpressions.Regex.IsMatch(s.name,@"(?i)^(body(_base)?|bodymesh|素体|体|素体メッシュ)$")).ToArray();
+ var preferred=bodies.Where(s=>s.name.ToLowerInvariant()=="body_base").ToArray();
+ if(preferred.Length==1)bodies=preferred;
+ if(bodies.Length!=1)throw new Exception("无法唯一定位身体网格");
+ var bones=root.GetComponentsInChildren<Transform>(true);
+ var rest=bones.Select(t=>t.localRotation).ToArray();
+ Action<int> pose=idx=>{
+    for(int j=0;j<bones.Length;j++)bones[j].localRotation=rest[j];
+    Pose(anim,idx);
+ };
+ Guard();DirectoryFor(dir);
+ for(int i=1;i<=count;i++){
+    Guard();
+    var clip=AssetDatabase.LoadAssetAtPath<AnimationClip>(Path.GetDirectoryName(source).Replace((char)92,'/')+"/Look"+i+".anim");
+    // Apply only the authored wardrobe channels. Sampling an entire humanoid
+    // clip can reset bones that are not animated by the wardrobe.
+    foreach(var binding in AnimationUtility.GetCurveBindings(clip)){
+        Transform node;
+        if(!attachments.TryGetValue(binding.path,out node))
+            node=string.IsNullOrEmpty(binding.path)?root.transform:root.transform.Find(binding.path);
+        if(!node)throw new Exception("丢失换装绑定 "+binding.path);
+        float value=AnimationUtility.GetEditorCurve(clip,binding).Evaluate(0);
+        if(binding.propertyName=="m_IsActive")node.gameObject.SetActive(value>.5f);
+        else if(binding.propertyName=="m_Enabled")node.GetComponent<SkinnedMeshRenderer>().enabled=value>.5f;
+        else if(binding.propertyName.StartsWith("blendShape.")){
+            var smr=node.GetComponent<SkinnedMeshRenderer>();
+            int slot=smr.sharedMesh.GetBlendShapeIndex(binding.propertyName.Substring(11));
+            if(slot<0)throw new Exception("缺少形态键 "+binding.propertyName);
+            smr.SetBlendShapeWeight(slot,value);
+        }else throw new Exception("未受控的换装曲线 "+binding.propertyName);
+    }
+    var group=root.transform.Find(key+"_"+i);
+    if(!group||!group.gameObject.activeSelf)throw new Exception("无法定位当前衣装 "+i);
+    var skin=new Surface[3];
+    for(int j=0;j<3;j++){pose(j);skin[j]=new Surface(bodies[0]);}
+    foreach(var r in group.GetComponentsInChildren<SkinnedMeshRenderer>(true)){
+        if(!r.enabled||!r.gameObject.activeInHierarchy)continue;
+        string path=PathOf(r,root);
+        var obj=candidate.transform.Find(path);
+        var original=obj?obj.GetComponent<SkinnedMeshRenderer>():null;
+        if(!original||!original.sharedMesh||original.sharedMesh.vertexCount!=r.sharedMesh.vertexCount||
+           original.sharedMesh.normals.Length!=r.sharedMesh.vertexCount||root.transform.Find(path)!=r.transform||
+           !original.sharedMesh.triangles.SequenceEqual(r.sharedMesh.triangles)){
+             rows.Add(new{path,review="网格映射发生变化"});continue;
+        }
+        var offsets=new float[r.sharedMesh.vertexCount];
+        int[] before=new int[3];int[] after=new int[3];
+        for(int j=0;j<3;j++){pose(j);before[j]=Sample(r,skin[j],offsets);}
+        prior+=before.Sum();
+        int moved=offsets.Count(v=>v>0);
+        bool kept=false;
+        bool fabric=System.Text.RegularExpressions.Regex.IsMatch(r.name,
+          @"(?i)cloth|shirt|coat|outer|sleeve|stocking|socks|dress|pants|skirt|suit|top|glove|tights|boot|shoes?|vamp|衣|袖|袜|靴");
+        if(repair&&moved>0&&fabric){
+            Mesh copy=UnityEngine.Object.Instantiate(original.sharedMesh);
+            var v=copy.vertices;var normals=copy.normals;
+            for(int k=0;k<v.Length;k++)v[k]+=normals[k].normalized*offsets[k];
+            copy.vertices=v;copy.RecalculateBounds();
+            var unmodified=r.sharedMesh;
+            var trial=UnityEngine.Object.Instantiate(unmodified);
+            var tv=trial.vertices;var tn=trial.normals;
+            for(int k=0;k<tv.Length;k++)tv[k]+=tn[k].normalized*offsets[k];
+            trial.vertices=tv;trial.RecalculateBounds();r.sharedMesh=trial;
+            try{
+                var dummy=new float[v.Length];
+                for(int j=0;j<3;j++){pose(j);after[j]=Sample(r,skin[j],dummy);}
+                kept=after.Sum()<before.Sum()&&Enumerable.Range(0,3).All(j=>after[j]<=before[j]);
+            }finally{r.sharedMesh=unmodified;UnityEngine.Object.DestroyImmediate(trial);}
+            if(kept){
+                Guard();
+                AssetDatabase.CreateAsset(copy,dir+"/Fit"+accepted+".asset");
+                original.sharedMesh=copy;Mark(original);accepted++;
+            }else UnityEngine.Object.DestroyImmediate(copy);
+        }
+        if(!kept)after=before;
+        remaining+=after.Sum();
+        rows.Add(new{path,before,after,vertices=kept?moved:0});
+    }
+ }
+ Guard();var dest=dir+"/Fitted.prefab";SaveCandidate(candidate,dest);
+ return new{dest,stamp=Stamp(dest),prior,remaining,accepted,body=bodies[0].name,rows=rows.ToArray()};
+}finally{PrefabUtility.UnloadPrefabContents(candidate);}
+}

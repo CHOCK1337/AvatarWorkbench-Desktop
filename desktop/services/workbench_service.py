@@ -205,6 +205,7 @@ def _normalize_feedback(entry: dict, allowlist: MediaAllowlist, delivery_map: di
         "image": img_raw or None,
         "image_url": img_url,
         "selected_resources": list(entry.get("selected_resources") or []) if isinstance(entry.get("selected_resources"), list) else [],
+        "assembly": entry.get("assembly"),
         "selected_product_references": (
             list(entry.get("selected_product_references") or [])
             if isinstance(entry.get("selected_product_references"), list)
@@ -305,9 +306,15 @@ def get_workbench_state(project_path: str | None, allowlist: MediaAllowlist) -> 
             doc = read_json_safe(fp, None)
             if isinstance(doc, dict):
                 row = _normalize_feedback(doc, allowlist, delivery_map)
+                if (row.get("assembly") or {}).get("fitting") and re.fullmatch("[0-9a-f]{32}", row["id"]):
+                    from .mochi_bridge import receipt_path
+                    row["fit_receipt"] = read_json_safe(receipt_path(space, row["id"]), {})
                 if row["host"] == "antigravity" and re.fullmatch("[0-9a-f]{32}", row["id"]):
                     from .antigravity_session import checkpoint_path, identity
                     row["has_session"] = checkpoint_path(space, row["id"]).is_file()
+                    if ((row.get("assembly") or {}).get("fitting") or {}).get("team"):
+                        from .team import directory
+                        row["has_session"] = (directory(project_path, row["id"])/"state.json").is_file()
                     row["request_identity"] = identity(doc)
                 feedback_list.append(row)
     feedback_list.sort(key=lambda x: x.get("created_at") or "", reverse=True)

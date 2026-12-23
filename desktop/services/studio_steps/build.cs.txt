@@ -1,0 +1,79 @@
+Guard();
+if(EditorUserBuildSettings.activeBuildTarget!=BuildTarget.StandaloneWindows64)throw new Exception("本地构建需要切换为 Windows PC");
+var panel=Find("VRCSdkControlPanel");
+var sdk=Find("VRC.SDK3A.Editor.IVRCSdkAvatarBuilderApi");
+var method=panel.GetMethods(BindingFlags.Static|BindingFlags.Public).Single(m=>m.Name=="TryGetBuilder"&&m.IsGenericMethod).MakeGenericMethod(sdk);
+var args=new object[]{null};
+if(!(bool)method.Invoke(null,args)){
+ if(Resources.FindObjectsOfTypeAll(panel).Length==0)EditorApplication.ExecuteMenuItem("VRChat SDK/Show Control Panel");
+ return new{opening=true};
+}
+var record=Path.Combine(report,"sdk.result");
+var marker=Path.Combine(report,"sdk.start");
+if(File.Exists(marker)||File.Exists(record))throw new Exception("此轮已经开始构建");
+var original=SceneManager.GetActiveScene();
+// Importers can dirty a preview scene without modifying the saved avatar.
+// The SDK input is a separate additive scene. Never save or close a user scene.
+foreach(var existing in Enumerable.Range(0,SceneManager.sceneCount).Select(i=>SceneManager.GetSceneAt(i)).Where(s=>s.isDirty)){
+    var roots=existing.GetRootGameObjects().Where(go=>{
+        if(go.name!="nadena.dev.ndmf__Activator"||go.transform.childCount!=0||
+           (go.hideFlags&HideFlags.HideInHierarchy)==0)return true;
+        var components=go.GetComponents<Component>();
+        return components.Length!=2||!components[1]||
+            components[1].GetType().FullName!="nadena.dev.ndmf.runtime.ApplyOnPlayGlobalActivator";
+    }).ToArray();
+    if(existing!=original||!existing.path.StartsWith("Assets/AvatarWork/")||roots.Length!=1
+        ||PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(roots[0])!=workSource
+        ||PrefabUtility.HasPrefabInstanceAnyOverrides(roots[0],false))
+        throw new Exception("工程有未保存的修改，请先核对后继续本地构建");
+}
+var scene=UnityEditor.SceneManagement.EditorSceneManager.NewScene(UnityEditor.SceneManagement.NewSceneSetup.EmptyScene,UnityEditor.SceneManagement.NewSceneMode.Additive);
+SceneManager.SetActiveScene(scene);
+GameObject instance=null;
+LocalShaderSettings shaderSettings=null;
+var shaderErrors=new System.Collections.Concurrent.ConcurrentQueue<string>();
+Application.LogCallback collect=(message,stack,kind)=>{
+    if(message!=null&&message.IndexOf("Shader error in",StringComparison.OrdinalIgnoreCase)>=0)
+        shaderErrors.Enqueue(message);
+};
+Action<string> publish=value=>{
+    File.WriteAllText(record+".part",value);
+    File.Move(record+".part",record);
+};
+Action cleanup=()=>{
+    Application.logMessageReceivedThreaded-=collect;
+    if(shaderSettings!=null)shaderSettings.Dispose();
+    if(original.IsValid()&&original.isLoaded&&SceneManager.GetActiveScene()==scene)SceneManager.SetActiveScene(original);
+    if(instance)UnityEngine.Object.DestroyImmediate(instance);
+    if(scene.IsValid()&&scene.isLoaded)UnityEditor.SceneManagement.EditorSceneManager.CloseScene(scene,true);
+};
+try{
+ instance=UnityEngine.Object.Instantiate(AssetDatabase.LoadAssetAtPath<GameObject>(source));
+ instance.name="AWB_Local_Candidate_"+key;SceneManager.MoveGameObjectToScene(instance,scene);
+ Guard();DirectoryFor(dir);
+ if(!UnityEditor.SceneManagement.EditorSceneManager.SaveScene(scene,dir+"/Build.unity"))
+    throw new Exception("未能保存独立构建场景");
+ var local=sdk.GetMethod("Build",new Type[]{typeof(GameObject)});
+ if(local==null)throw new Exception("缺少 SDK 本地 Build 入口");
+ shaderSettings=new LocalShaderSettings(instance.name,report);
+ Guard();
+ using(var writer=new StreamWriter(File.Open(marker,FileMode.CreateNew,FileAccess.Write)))
+    writer.WriteLine(DateTimeOffset.Now.ToString("o"));
+ Application.logMessageReceivedThreaded+=collect;
+ var task=(System.Threading.Tasks.Task<string>)local.Invoke(args[0],new object[]{instance});
+ EditorApplication.CallbackFunction wait=null;
+ wait=()=>{
+    if(!task.IsCompleted)return;
+    EditorApplication.update-=wait;
+    var status=task.IsFaulted?"ERROR "+task.Exception.GetBaseException().Message:task.IsCanceled?"CANCELLED":"OK "+task.Result;
+    try{cleanup();}finally{
+        if(!shaderErrors.IsEmpty){
+            File.WriteAllLines(Path.Combine(report,"shader-errors.txt"),shaderErrors.ToArray());
+            status="ERROR 着色器编译异常，检查 shader-errors.txt，临时输出未验收";
+        }
+        publish(status);
+    }
+ };
+ EditorApplication.update+=wait;
+ return new{started=true};
+}catch(Exception e){cleanup();publish("ERROR "+e.GetBaseException().Message);throw;}

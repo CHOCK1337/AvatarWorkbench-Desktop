@@ -86,7 +86,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--project", default=None, help="Initial Unity project path")
     parser.add_argument(
         "--tab",
-        choices=("home", "workbench", "library", "daily", "booth", "authoring", "projects"),
+        choices=("home", "workbench", "library", "mochifitter", "daily", "booth", "authoring", "projects"),
         default="home",
         help="Initial view tab",
     )

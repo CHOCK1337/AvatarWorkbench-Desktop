@@ -127,6 +127,49 @@ class QtViewsTest(unittest.TestCase):
             os.environ["AW_DESKTOP_DATA_ROOT"] = self._old_desktop
         self._tmp.cleanup()
 
+    def test_mochifitter_has_its_own_page_and_shares_packages_with_quick_start(self):
+        from qt_app.main_window import MainWindow
+        from qt_app.widgets.mochi_library import MochiLibraryDialog
+        from services import mochi, mochi_library
+        from test_mochi import package
+
+        w = MainWindow(self.state, initial_tab="mochifitter", auto_check_updates=False)
+        self.addCleanup(w.close)
+        w.resize(980, 620)
+        w.show()
+        _pump(100)
+        page = w._views["mochifitter"]
+        button = w._nav_buttons["mochifitter"]
+        self.assertIs(w.stack.currentWidget(), page)
+        self.assertEqual(button.text().strip(), "MochiFitter")
+        self.assertTrue(button.isChecked() and button.isVisible())
+        self.assertTrue(page.empty.isVisible() and page.add.isVisible())
+        self.assertTrue(page.acceptDrops())
+        profile = package(self.tmp/"Repi_MochiFitter.unitypackage",
+                          mochi.EDITOR+"/config_template2repi.json")
+        page.add_files([str(profile)])
+        deadline = time.monotonic() + 5
+        while page.busy and time.monotonic() < deadline:
+            _pump(25)
+        self.assertFalse(page.busy)
+        self.assertEqual(page.table.rowCount(), 1, page.status.toPlainText())
+        self.assertEqual(page.table.item(0, 2).text(), "Repi")
+        self.assertFalse(page.empty.isVisible())
+        w._nav_buttons["library"].click()
+        w._views["library"]._mochi.click()
+        self.assertIs(w.stack.currentWidget(), page)
+        dialog = MochiLibraryDialog(w)
+        self.assertEqual(dialog.panel.table.rowCount(), 1)
+        dialog.panel.table.selectRow(0)
+        dialog.panel.remove.click()
+        dialog.close()
+        w._nav_buttons["home"].click()
+        button.click()
+        self.assertEqual(page.table.rowCount(), 0)
+        self.assertEqual(mochi_library.entries(), [])
+        self.assertTrue(profile.is_file())
+        _pump(200)
+
     def test_studio_project_navigation_and_maintenance(self) -> None:
         from qt_app.main_window import MainWindow
         from qt_app.studio import Pattern

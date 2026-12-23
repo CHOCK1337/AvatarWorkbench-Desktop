@@ -1,0 +1,83 @@
+
+static Type Find(string name){
+    return AppDomain.CurrentDomain.GetAssemblies().Select(a=>a.GetType(name)).FirstOrDefault(t=>t!=null);
+}
+static Component Descriptor(GameObject root){
+    var d=root.GetComponents<Component>().SingleOrDefault(c=>c&&c.GetType().Name=="VRCAvatarDescriptor");
+    if(!d)throw new Exception("未识别唯一的 Avatar Descriptor");
+    return d;
+}
+static void Mark(Component c){
+    if(PrefabUtility.IsPartOfPrefabInstance(c))PrefabUtility.RecordPrefabInstancePropertyModifications(c);
+}
+static string Stamp(string file){
+    if(!file.StartsWith("Assets/")||!file.EndsWith(".prefab",StringComparison.OrdinalIgnoreCase)||!File.Exists(file))
+        throw new Exception("无效的 Prefab "+file);
+    return AssetDatabase.AssetPathToGUID(file)+":"+AssetDatabase.GetAssetDependencyHash(file).ToString();
+}
+static object[] Issues(GameObject root){
+    return root.GetComponentsInChildren<SkinnedMeshRenderer>(true).Where(s=>{
+        if(!s.sharedMesh || s.sharedMaterials.Any(m=>!m||!m.shader||m.shader.name=="Hidden/InternalErrorShader"))return true;
+        var bones=s.bones;int count=s.sharedMesh.bindposes.Length;
+        return s.sharedMesh.GetAllBoneWeights().ToArray().Any(w=>w.weight>0&&(w.boneIndex>=count||w.boneIndex>=bones.Length||!bones[w.boneIndex]));
+    }).Select(s=>(object)s.name).ToArray();
+}
+static void EnumSet(object obj,string field,string value){
+    Set(obj,field,Enum.Parse(obj.GetType().GetField(field,flags).FieldType,value,true));
+}
+// BoneProxy reparents a subtree outside the outfit during the MA build.
+// Gate only initially active branches. Leave hidden, gimmick-controlled props alone.
+static Transform[] WearableProxies(GameObject part){
+    return part.GetComponentsInChildren<Component>(true)
+        .Where(c=>c && c.GetType().FullName=="nadena.dev.modular_avatar.core.ModularAvatarBoneProxy")
+        .Select(c=>c.transform).Where(t=>t!=part.transform &&
+            t.GetComponentsInParent<Transform>(true).TakeWhile(x=>x!=part.transform).All(x=>x.gameObject.activeSelf)
+            && t.GetComponentsInChildren<Renderer>(true).Length>0).Distinct().ToArray();
+}
+static void Curve(AnimationClip clip,Transform root,Component c,Type t,string field,float v){
+    string path=AnimationUtility.CalculateTransformPath(c.transform,root);
+    if(root.Find(path)!=c.transform)throw new Exception("路径不是唯一的 "+path);
+    var b=EditorCurveBinding.FloatCurve(path,t,field);
+    AnimationUtility.SetEditorCurve(clip,b,AnimationCurve.Constant(0,1f/30,v));
+}
+static void SaveCandidate(GameObject root,string path){
+    if(File.Exists(path)||!PrefabUtility.SaveAsPrefabAsset(root,path))throw new Exception("无法另存 "+path);
+}
+static void Process(GameObject root){
+    var t=Find("nadena.dev.ndmf.AvatarProcessor");
+    if(t==null)throw new Exception("工程缺少 NDMF");
+    t.GetMethod("ProcessAvatar",new[]{typeof(GameObject)}).Invoke(null,new object[]{root});
+}
+sealed class Probe : IDisposable{
+    Scene previous, scene;
+    public GameObject root;
+    public Probe(string path){
+        previous=SceneManager.GetActiveScene();
+        scene=UnityEditor.SceneManagement.EditorSceneManager.NewScene(
+            UnityEditor.SceneManagement.NewSceneSetup.EmptyScene,UnityEditor.SceneManagement.NewSceneMode.Additive);
+        try{
+            SceneManager.SetActiveScene(scene);
+            if(SceneManager.GetActiveScene()!=scene)throw new Exception("不能隔离预览场景");
+            root=UnityEngine.Object.Instantiate(AssetDatabase.LoadAssetAtPath<GameObject>(path));
+        }catch{Dispose();throw;}
+    }
+    public void Dispose(){
+        if(previous.IsValid()&&previous.isLoaded&&SceneManager.GetActiveScene()==scene)SceneManager.SetActiveScene(previous);
+        if(scene.IsValid()&&scene.isLoaded)UnityEditor.SceneManagement.EditorSceneManager.CloseScene(scene,true);
+    }
+}
+static string PathOf(Component r,GameObject root){
+    return AnimationUtility.CalculateTransformPath(r.transform,root.transform);
+}
+static void Guard(){
+    if(EditorUtility.scriptCompilationFailed||BuildPipeline.isBuildingPlayer||
+       UnityEditor.SceneManagement.PrefabStageUtility.GetCurrentPrefabStage()!=null)
+        throw new Exception("请先完成编译、构建或退出 Prefab 编辑模式");
+    if(File.Exists(__LOCK__))throw new Exception("已人工接管，暂停写入");
+}
+static void DirectoryFor(string directory){
+    if(Directory.Exists(directory)||AssetDatabase.IsValidFolder(directory))throw new Exception("已有输出，拒绝覆盖 "+directory);
+    var parent="Assets/AvatarWork";
+    if(!AssetDatabase.IsValidFolder(parent))AssetDatabase.CreateFolder("Assets","AvatarWork");
+    if(AssetDatabase.CreateFolder(parent,Path.GetFileName(directory))=="")throw new Exception("无法创建输出目录");
+}

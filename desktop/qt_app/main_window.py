@@ -28,6 +28,7 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QCheckBox
 from qt_app.state import AppState
 from qt_app.widgets.quick_start import QuickStartDialog
+from qt_app.widgets.mochi_library import MochiLibraryPanel
 from qt_app.theme import COLORS, apply_dark_titlebar
 from qt_app.views.view_authoring import AuthoringView
 from qt_app.views.view_booth import BoothView
@@ -43,6 +44,7 @@ NAV_ITEMS = [
     ("projects","工程管理","folder"),
     ("authoring","作者复核","sliders"),
     ("library","素材库","cube"),
+    ("mochifitter","MochiFitter","hanger"),
     ("daily","BOOTH 日报","daily"),
     ("booth","BOOTH 搜衣","search"),
 ]
@@ -95,6 +97,7 @@ class MainWindow(QMainWindow):
         self._views["home"] = welcome(state,self._on_browse_project)
         self._views["workbench"] = WorkbenchView(state, self.stack)
         self._views["library"] = LibraryView(state, self.stack)
+        self._views["mochifitter"] = MochiLibraryPanel(self.stack)
         self._views["daily"] = DailyView(state, self.stack)
         self._views["booth"] = BoothView(state, self.stack)
         self._views["authoring"] = AuthoringView(state, self.stack)
@@ -116,6 +119,8 @@ class MainWindow(QMainWindow):
         state.toast_requested.connect(self._show_toast)
         state.navigate_requested.connect(self.switch_tab)
         state.start_requested.connect(self._quick_start)
+        from .widgets.auto_studio import show_studio
+        state.studio_requested.connect(lambda project, entry: show_studio(self, project, entry, True))
         state.update_status_changed.connect(self._on_update_status_changed)
         state.request_app_quit.connect(self._handle_quit_request)
 
@@ -220,13 +225,21 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        compact = event.size().width() < 1180
+        width = event.size().width()
+        if not hasattr(self, "_full_nav_width"):
+            # Measure the uncompressed row, including the installed font and version string.
+            self._full_nav_width = max(1180, self._nav.layout().sizeHint().width())
+        compact = width < self._full_nav_width
+        narrow = width < 1060
         short = event.size().height() < 760
-        if getattr(self, "_layout_mode", None) == (compact, short):
+        if getattr(self, "_layout_mode", None) == (compact, narrow, short):
             return
-        self._layout_mode = (compact, short)
+        self._layout_mode = (compact, narrow, short)
         self._version.setVisible(not compact)
-        self._nav.setStyleSheet('QPushButton[nav="true"] { font-size:13px; padding:0 6px; }' if compact else "")
+        self._nav.layout().setSpacing(3 if narrow else 6)
+        self._nav.layout().setContentsMargins(12 if narrow else 20, 0, 12 if narrow else 24, 0)
+        pad = 3 if narrow else 6
+        self._nav.setStyleSheet(f'QPushButton[nav="true"] {{ font-size:13px; padding:0 {pad}px; }}' if compact else "")
         self.project_combo.setMaximumWidth(156 if compact else 220)
         self._bar.setFixedHeight(58 if short else 78)
         self._nav.setFixedHeight(44 if short else 54)
@@ -368,6 +381,8 @@ class MainWindow(QMainWindow):
         dialog = QuickStartDialog(self.state, create, self)
         self._start_dialog = dialog
         dialog.finished.connect(lambda _code: setattr(self, "_start_dialog", None))
+        dialog.finished.connect(lambda _code: self._views["mochifitter"].on_activated()
+                                if self.stack.currentWidget() is self._views["mochifitter"] else None)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.open()
 

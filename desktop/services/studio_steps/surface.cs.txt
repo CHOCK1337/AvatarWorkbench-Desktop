@@ -1,0 +1,101 @@
+
+class Surface {
+    const float cell=.018f;
+    Vector3[] v,n;
+    int[] tri;
+    System.Collections.Generic.Dictionary<Vector3Int,System.Collections.Generic.List<int>> grid =
+        new System.Collections.Generic.Dictionary<Vector3Int,System.Collections.Generic.List<int>>();
+    Vector3Int Cell(Vector3 point){return Vector3Int.FloorToInt(point/cell);}
+    static Vector3 Nearest(Vector3 p,Vector3 a,Vector3 b,Vector3 c){
+        var ab=b-a;var ac=c-a;var ap=p-a;
+        float d1=Vector3.Dot(ab,ap),d2=Vector3.Dot(ac,ap);
+        if(d1<=0&&d2<=0)return a;
+        var bp=p-b;
+        float d3=Vector3.Dot(ab,bp),d4=Vector3.Dot(ac,bp);
+        if(d3>=0&&d4<=d3)return b;
+        float vc=d1*d4-d3*d2;
+        if(vc<=0&&d1>=0&&d3<=0)return a+ab*(d1/(d1-d3));
+        var cp=p-c;
+        float d5=Vector3.Dot(ab,cp),d6=Vector3.Dot(ac,cp);
+        if(d6>=0&&d5<=d6)return c;
+        float vb=d5*d2-d1*d6;
+        if(vb<=0&&d2>=0&&d6<=0)return a+ac*(d2/(d2-d6));
+        float va=d3*d6-d5*d4;
+        if(va<=0&&d4>=d3&&d5>=d6)return b+(c-b)*((d4-d3)/((d4-d3)+(d5-d6)));
+        return a+(ab*vb+ac*vc)/(va+vb+vc);
+    }
+    public Surface(SkinnedMeshRenderer body){
+        var mesh=new Mesh();
+        try{
+            body.BakeMesh(mesh);
+            var matrix=body.localToWorldMatrix;
+            v=mesh.vertices.Select(p=>matrix.MultiplyPoint3x4(p)).ToArray();
+            n=mesh.normals.Select(p=>matrix.MultiplyVector(p).normalized).ToArray();
+            tri=mesh.triangles;
+        }finally{UnityEngine.Object.DestroyImmediate(mesh);}
+        if(n.Length!=v.Length)throw new Exception("本体缺少法线");
+        var pad=Vector3.one*.010f;
+        for(int i=0;i<tri.Length;i+=3){
+            var a=v[tri[i]];var b=v[tri[i+1]];var c=v[tri[i+2]];
+            if(Vector3.Cross(b-a,c-a).sqrMagnitude<1e-17f)continue;
+            var lo=Cell(Vector3.Min(a,Vector3.Min(b,c))-pad);
+            var hi=Cell(Vector3.Max(a,Vector3.Max(b,c))+pad);
+            if((long)(hi.x-lo.x+1)*(hi.y-lo.y+1)*(hi.z-lo.z+1)>4096)throw new Exception("本体尺寸异常，需人工检查");
+            for(int x=lo.x;x<=hi.x;x++)for(int y=lo.y;y<=hi.y;y++)for(int z=lo.z;z<=hi.z;z++){
+                var key=new Vector3Int(x,y,z);
+                System.Collections.Generic.List<int> ids;
+                if(!grid.TryGetValue(key,out ids))grid[key]=ids=new System.Collections.Generic.List<int>();
+                ids.Add(i);
+            }
+        }
+    }
+    public float Depth(Vector3 point,Vector3 normal){
+        System.Collections.Generic.List<int> ids;
+        if(!grid.TryGetValue(Cell(point),out ids))return 0;
+        float best=.01f*.01f;float depth=0;
+        foreach(int i in ids){
+            int ia=tri[i],ib=tri[i+1],ic=tri[i+2];
+            var delta=Nearest(point,v[ia],v[ib],v[ic])-point;
+            if(delta.sqrMagnitude>=best)continue;
+            best=delta.sqrMagnitude;
+            var avg=(n[ia]+n[ib]+n[ic]).normalized;
+            float facing=Vector3.Dot(avg,normal);
+            depth=facing>.62f?Vector3.Dot(delta,avg)/facing:0;
+        }
+        return depth>.00045f?depth:0;
+    }
+}
+static int Sample(SkinnedMeshRenderer cloth,Surface body,float[] push){
+    var mesh=new Mesh();
+    try{
+        cloth.BakeMesh(mesh);
+        var v=mesh.vertices;var n=mesh.normals;
+        var mat=cloth.localToWorldMatrix;
+        if(n.Length!=v.Length||v.Length!=push.Length)throw new Exception("衣片法线或顶点不匹配");
+        int count=0;
+        for(int i=0;i<v.Length;i++){
+            var axis=mat.MultiplyVector(n[i]);
+            float d=body.Depth(mat.MultiplyPoint3x4(v[i]),axis.normalized);
+            if(d>0){
+                count++;
+                if(d<=.0035f)push[i]=Mathf.Max(push[i],Mathf.Min(.004f,d+.00035f)/Mathf.Max(.001f,axis.magnitude));
+            }
+        }
+        return count;
+    }finally{UnityEngine.Object.DestroyImmediate(mesh);}
+}
+static void Pose(Animator animator,int pose){
+    if(pose==0)return;
+    foreach(bool left in new[]{true,false}){
+        bool arm=pose==1;
+        var joint=animator.GetBoneTransform(arm?
+            (left?HumanBodyBones.LeftLowerArm:HumanBodyBones.RightLowerArm):
+            (left?HumanBodyBones.LeftLowerLeg:HumanBodyBones.RightLowerLeg));
+        var end=animator.GetBoneTransform(arm?
+            (left?HumanBodyBones.LeftHand:HumanBodyBones.RightHand):
+            (left?HumanBodyBones.LeftFoot:HumanBodyBones.RightFoot));
+        if(!joint||!end)throw new Exception("肘或膝关节不完整");
+        var axis=Vector3.Cross(end.position-joint.position,animator.transform.forward*(arm?1:-1));
+        if(axis.sqrMagnitude>1e-9f)joint.rotation=Quaternion.AngleAxis(arm?65:50,axis.normalized)*joint.rotation;
+    }
+}

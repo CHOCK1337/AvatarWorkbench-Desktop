@@ -48,6 +48,17 @@ def _draw_icon(p: QPainter, name: str, color: QColor) -> None:
             path.lineTo(x,y)
         path.closeSubpath()
         p.drawPath(path)
+    elif name == "hanger":
+        path = QPainterPath(QPointF(9.2, 6))
+        path.cubicTo(9.2, 2.1, 15, 2.1, 15, 6)
+        path.cubicTo(15, 8.5, 12, 8.2, 12, 10.1)
+        path.lineTo(12, 11)
+        path.lineTo(21, 16.8)
+        path.quadTo(23, 19.2, 20, 19.2)
+        path.lineTo(4, 19.2)
+        path.quadTo(1, 19.2, 3, 16.8)
+        path.lineTo(12, 11)
+        p.drawPath(path)
     elif name == "daily":
         p.drawRoundedRect(QRectF(3,5,18,16),2.6,2.6)
         p.drawLine(3,10,21,10)
